@@ -4,8 +4,14 @@
 .terraform.lock.hcl
 .terraform
 .terraform.tfstate.lock.info
+# Terraform state holds the SSL decryption CA private keys - never commit
 terraform.tfstate
-terraform.tfstate.backup
+terraform.tfstate.*
+*.tfplan
 terraform.tfvars
 *.tfvars
 *.pub
+# Firewall admin password, SSH key, exported certificates (deploy.sh / 03-trust-ca.sh)
+keys/
+# BYOL authcodes
+producer/bootstrap_files/authcodes__pycache__/

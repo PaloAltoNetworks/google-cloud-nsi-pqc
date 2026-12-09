@@ -1,51 +1,56 @@
 variable "project_id" {
-  description = "The deployment project ID."
+  description = "The EXISTING consumer (customer) project ID - the project that holds the pre-created customer VPC. ../deploy.sh uses the current gcloud project."
   type        = string
 }
 
 variable "region" {
-  description = "The region for the deployment."
+  description = "The region of the customer VPC subnet (must match the producer region)."
   default     = "us-west1"
   type        = string
 }
 
-variable "mgmt_allow_ips" {
-  description = "A list of IP addresses to be added to the consumer network's ingress firewall rule. The IP addresses will be able to access to the workloads in the consumer network."
-  type        = list(string)
-}
-
 variable "prefix" {
-  description = "A unique string to prepend to each created resource."
+  description = "A string to prepend to each created resource."
   type        = string
-  default     = ""
+  default     = "pqc"
 }
 
-variable "subnet_cidr" {
-  description = "The IPv4 subnet CIDR for the consumer subnetwork."
-  default     = "10.1.0.0/24"
+variable "consumer_vpc_name" {
+  description = "Name of the EXISTING customer VPC created by the lab platform (../lab-setup)."
   type        = string
+  default     = "customer-vpc"
 }
 
-variable "create_gke" {
-  description = "Whether to create the GKE cluster."
-  type        = bool
-  default     = true
+variable "intercept_ingress_ranges" {
+  description = "Source ranges whose inbound traffic is intercepted to the firewall."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+variable "intercept_egress_ranges" {
+  description = "Destination ranges whose outbound traffic is intercepted to the firewall."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
 }
 
 variable "producer_project_id" {
-  description = "Project ID of the producer environment."
+  description = "Project ID of the producer environment. Only used when deployment_group is empty."
   type        = string
   default     = ""
 }
 
 variable "deployment_group_id" {
-  description = "Deployment Group ID from the producer project. Only used when deployment_group is empty."
+  description = "Deployment group ID in the producer project (including its prefix). Only used when deployment_group is empty."
   type        = string
-  default     = "deployment-group"
+  default     = "pqc-deployment-group"
 }
 
 variable "deployment_group" {
-  description = "Full resource path of the producer's deployment group, e.g. projects/<producer-project>/locations/global/interceptDeploymentGroups/<name>. This matches the $DEPLOYMENT_GROUP value exported by the producer `terraform output`. When set (e.g. via TF_VAR_deployment_group), it is used directly and producer_project_id / deployment_group_id / prefix are ignored for the endpoint group reference."
+  description = "Full resource path of the producer's intercept deployment group, e.g. projects/<producer-project>/locations/global/interceptDeploymentGroups/<name> ($DEPLOYMENT_GROUP from the producer output). ../deploy.sh sets it via TF_VAR_deployment_group."
   type        = string
   default     = ""
+  validation {
+    condition     = var.deployment_group == "" || can(regex("^projects/[^/]+/locations/global/interceptDeploymentGroups/[^/]+$", var.deployment_group))
+    error_message = "deployment_group must look like projects/<project>/locations/global/interceptDeploymentGroups/<name> (the PQC lab uses in-line / intercept mode)."
+  }
 }

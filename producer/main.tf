@@ -15,6 +15,16 @@ terraform {
       source  = "hashicorp/google-beta"
       version = ">= 6.18, < 8.0"
     }
+    # Generates the SSL Forward Proxy CA chain (see certs.tf).
+    tls = {
+      source  = "hashicorp/tls"
+      version = ">= 4.0, < 5.0"
+    }
+    # Stable rule UUIDs for bootstrap.xml (PAN-OS requires a uuid on every rule).
+    random = {
+      source  = "hashicorp/random"
+      version = ">= 3.5, < 4.0"
+    }
   }
 }
 
@@ -47,8 +57,48 @@ provider "google-beta" {
 
 locals {
   prefix                      = var.prefix != null && var.prefix != "" ? "${var.prefix}-" : ""
-  public_key_path             = "${path.module}/bootstrap_files/my_palo_key.pub"
+  public_key_path             = var.public_key_path != null && var.public_key_path != "" ? var.public_key_path : "${path.module}/../keys/panw_admin.pub"
+  ssh_public_key              = trimspace(file(local.public_key_path))
   create_monitoring_dashboard = true
+
+  # Zones of var.region, sorted so the index (and therefore the IP) of each zone is stable.
+  zones = sort(data.google_compute_zones.available.names)
+
+  # Internal LB forwarding-rule IP per zone. The IPs are statically assigned (host offset
+  # .11, .12, ...), so the same values are rendered into bootstrap.xml as firewall loopbacks
+  # BEFORE the forwarding rules exist - the LB health check (HTTPS 443 on the forwarding-rule
+  # IP) is answered by the loopback that carries the same address.
+  lb_ips = { for i, z in local.zones : z => cidrhost(var.subnet_cidr_data, 11 + i) }
+
+  # Gateway of the dataplane subnet (next hop of the firewall default route).
+  data_gateway = cidrhost(var.subnet_cidr_data, 1)
+
+  loopbacks = [for i, z in local.zones : {
+    name = "loopback.${i + 1}"
+    zone = z
+    ip   = local.lb_ips[z]
+    obj  = "gcp-lb-fwd-rule-${z}"
+  }]
+
+  # Rendered firewall configuration (bootstrap_files/bootstrap.xml.tpl). Certificates are
+  # NOT part of it: PAN-OS only stores private keys encrypted when they are imported over
+  # the API / web UI, so 02-configure-ngfw.sh imports them after the firewall is up.
+  bootstrap_xml = templatefile("${path.module}/bootstrap_files/bootstrap.xml.tpl", {
+    admin_password_hash = var.admin_password_hash
+    ssh_public_key_b64  = base64encode(local.ssh_public_key)
+    loopbacks           = local.loopbacks
+    data_gateway        = local.data_gateway
+    health_check_ranges = var.health_check_ranges
+    customer_cidr       = var.customer_cidr
+    web_server_ip       = var.web_server_ip
+    compromised_host_ip = var.compromised_host_ip
+    rule_uuids          = { for k, v in random_uuid.rule : k => v.result }
+  })
+}
+
+// One stable UUID per security rule rendered into bootstrap.xml.
+resource "random_uuid" "rule" {
+  for_each = toset(["gcp-lb-check-allow", "data-allow"])
 }
 
 
@@ -171,12 +221,12 @@ resource "google_compute_region_backend_service" "main" {
 // Create a forwarding rule for each zone within var.region so each zone has a
 // zone-local inspection path (required for zonal affinity to be effective).
 resource "google_compute_forwarding_rule" "main" {
-  for_each               = toset(data.google_compute_zones.available.names)
+  for_each               = local.lb_ips
   name                   = "${local.prefix}panw-lb-rule-${each.key}"
   region                 = var.region
   load_balancing_scheme  = "INTERNAL"
   backend_service        = google_compute_region_backend_service.main.id
-  ip_address             = cidrhost(var.subnet_cidr_data, 11 + index(data.google_compute_zones.available.names, each.key))
+  ip_address             = each.value
   all_ports              = false
   ports                  = ["6081"]
   ip_protocol            = "UDP"
@@ -214,11 +264,20 @@ module "bootstrap" {
   location        = "US"
   service_account = google_service_account.main.email
 
-  files = {
-    "bootstrap_files/init-cfg.txt"                       = "config/init-cfg.txt"
-    "bootstrap_files/authcodes"                          = "license/authcodes"
-    # "bootstrap_files/bootstrap.xml"                      = "config/bootstrap.xml"
-  }
+  files = merge(
+    { "${path.module}/bootstrap_files/init-cfg.txt" = "config/init-cfg.txt" },
+    # BYOL only: upload the authcodes file when it exists and is not empty.
+    fileexists("${path.module}/bootstrap_files/authcodes") && try(trimspace(file("${path.module}/bootstrap_files/authcodes")), "") != "" ?
+    { "${path.module}/bootstrap_files/authcodes" = "license/authcodes" } : {}
+  )
+}
+
+// Upload the rendered firewall configuration (loopbacks = LB forwarding-rule IPs,
+// zones, logical router, security rules). It holds the admin password HASH only.
+resource "google_storage_bucket_object" "bootstrap_xml" {
+  name    = "config/bootstrap.xml"
+  bucket  = module.bootstrap.bucket_name
+  content = local.bootstrap_xml
 }
 
 // Create instance template for the firewall
@@ -230,8 +289,10 @@ resource "google_compute_instance_template" "main" {
   can_ip_forward   = true
 
   metadata = {
-    vmseries-bootstrap-gce-storagebucket  = module.bootstrap.bucket_name
-    ssh-keys                             = "${file(local.public_key_path)}"
+    vmseries-bootstrap-gce-storagebucket = module.bootstrap.bucket_name
+    ssh-keys                             = "admin:${local.ssh_public_key}"
+    # A changed bootstrap.xml produces a new template, so new firewalls boot with it.
+    bootstrap-xml-md5 = md5(local.bootstrap_xml)
   }
 
   network_interface {
@@ -271,6 +332,7 @@ resource "google_compute_instance_template" "main" {
 
   depends_on = [
     module.bootstrap,
+    google_storage_bucket_object.bootstrap_xml,
     google_compute_router_nat.main
   ]
 }
@@ -280,7 +342,7 @@ resource "google_compute_instance_template" "main" {
 resource "google_compute_region_instance_group_manager" "main" {
   name                      = "${local.prefix}panw-mig"
   base_instance_name        = "${local.prefix}panw-firewall"
-  distribution_policy_zones = data.google_compute_zones.available.names
+  distribution_policy_zones = local.zones
 
   version {
     instance_template = google_compute_instance_template.main.id

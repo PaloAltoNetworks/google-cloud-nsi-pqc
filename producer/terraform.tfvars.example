@@ -2,25 +2,26 @@
 # Required
 # ------------------------------------------------
 
-project_id      = ""
-mgmt_allow_ips  = ["0.0.0.0/0"]
-mgmt_public_ip  = true
-region          = "us-west1"
-image_name      = "vmseries-flex-bundle2-1126"
+# ../deploy.sh writes this file automatically (if it does not exist yet).
+# The firewall admin password hash is NOT set here: deploy.sh generates keys/admin_password
+# and passes its hash via TF_VAR_admin_password_hash.
+
+project_id     = ""                 # PRODUCER project ID
+mgmt_allow_ips = ["0.0.0.0/0"]
+mgmt_public_ip = true
+region         = "us-west1"         # MUST match the region of the customer VPC (lab-setup)
+image_name     = "vmseries-flex-bundle2-1223"
 
 
 # ------------------------------------------------
 # Optional
 # ------------------------------------------------
 subnet_cidr_mgmt = "10.0.0.0/28"
-subnet_cidr_data = "10.0.1.0/28"
-prefix           = "nsi"
-csp_authcodes    = ""
-csp_pin_id       = ""
-csp_pin_value    = ""
-max_firewalls    = 1
+subnet_cidr_data = "10.0.1.0/28"   # LB forwarding rules / loopbacks use host .11, .12, ...
+prefix           = "pqc"
+max_firewalls    = 1                # the lab scripts support more than one firewall
 min_firewalls    = 1
-mirroring_mode   = false
+mirroring_mode   = false            # the PQC lab requires in-line (intercept) mode
 
 # Zonal affinity for the firewall load balancer. Keeps inspection traffic within the
 # consumer's source zone. Options: ZONAL_AFFINITY_DISABLED, ZONAL_AFFINITY_STAY_WITHIN_ZONE,

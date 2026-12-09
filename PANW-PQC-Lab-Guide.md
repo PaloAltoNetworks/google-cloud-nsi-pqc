@@ -60,29 +60,32 @@ External Internet                      Security Inspection                 Custo
 
 ## 3. Environment Preparation (Customer VPC Hosts)
 
-### 3.1 Host 1 (`20.0.1.2`): Deploy Legacy Web Server (Nginx) for Inbound Testing
-Run the following commands on the Debian host (`20.0.1.2`) to install Nginx, generate a server certificate (CNSA-compliant or RSA-2048/4096), export a PKCS#12 bundle for the NGFW, and restrict Nginx to **classical key exchange curves only**:
+> [!NOTE]
+> **Everything in this section is pre-built.** The lab platform creates the customer VPC and both hosts (`lab-setup/`). The README steps (`./deploy.sh`, `./01-verify-lab.sh`, `./02-configure-ngfw.sh`, `./03-trust-ca.sh`) deploy and prepare the VM-Series and make both hosts trust the firewall's decryption root CA. This section explains what is already in place and how to check it.
+
+Connect to the hosts from Cloud Shell (IAP, no public SSH):
 
 ```bash
-sudo apt update && sudo apt install -y nginx openssl
-sudo mkdir -p /etc/nginx/ssl
-
-# 1. Generate self-signed server certificate (replace 1.2.3.4 with your NGFW Untrust IP)
-sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-  -keyout /etc/nginx/ssl/server.key \
-  -out /etc/nginx/ssl/server.crt \
-  -subj "/CN=pqc-test.lab.local" \
-  -addext "subjectAltName=DNS:pqc-test.lab.local,IP:1.2.3.4"
-
-# 2. Export PKCS#12 (.p12) bundle to import into the NGFW for SSL Inbound Inspection
-sudo openssl pkcs12 -export \
-  -out /tmp/ngfw-inbound-cert.p12 \
-  -inkey /etc/nginx/ssl/server.key \
-  -in /etc/nginx/ssl/server.crt \
-  -passout pass:Pal0Alt0Lab!
+gcloud compute ssh pqc-web-server       --tunnel-through-iap
+gcloud compute ssh pqc-compromised-host --tunnel-through-iap
 ```
 
-Configure `/etc/nginx/sites-available/default` to log negotiated TLS parameters and enforce **classical ECDHE curves only (`X25519:prime256v1:secp384r1`)**:
+### 3.1 Host 1 (`pqc-web-server`, `20.0.1.2`): Legacy Web Server (Nginx) for Inbound Testing
+The startup script (`hosts-scripts/web-server-startup.sh`) has already:
+
+* installed `nginx`, restricted to **classical key exchange only** (TLS 1.2/1.3, `X25519:prime256v1:secp384r1`, no ML-KEM), and logging the negotiated parameters to `/var/log/nginx/tls_debug.log`;
+* generated a self-signed RSA-2048 server certificate (`CN=pqc-test.lab.local`, SANs = host name, internal IP and **public IP**);
+* exported it with its key as `/tmp/ngfw-inbound-cert.p12` (passphrase `Pal0Alt0Lab!`) for the NGFW import in Use Case 2. `./03-trust-ca.sh` copies it to `keys/ngfw-inbound-cert.p12` in Cloud Shell; download it with `cloudshell download keys/ngfw-inbound-cert.p12`.
+
+Verify on the host:
+
+```bash
+systemctl is-active nginx
+openssl version                    # OpenSSL 3.0.x - no native PQC support
+curl -sk https://localhost | head -3
+```
+
+The nginx configuration (`/etc/nginx/sites-available/default`) logs the negotiated TLS parameters and enforces **classical ECDHE curves only (`X25519:prime256v1:secp384r1`)**:
 
 ```nginx
 log_format tls_debug '$remote_addr - [$time_local] "$request" $status '
@@ -108,26 +111,30 @@ server {
 }
 ```
 
-Apply and verify Nginx:
+### 3.2 Host 2 (`pqc-compromised-host`, `20.0.1.3`): `pqc-check` on the Compromised Linux Host
+The startup script (`hosts-scripts/compromised-host-startup.sh`) has already downloaded the standalone static binary `pqc-check-v4-ips-linux-amd64` from this lab's GitHub repository to `/usr/local/bin/`, with the short alias **`pqc-check`**. It is also available on Host 1. You use it to simulate data exfiltration over experimental PQC:
 
 ```bash
-echo "<h1>Legacy Internal Application Server (Classical Crypto Only)</h1>" | sudo tee /var/www/html/index.html
-sudo nginx -t && sudo systemctl restart nginx
-```
-
-### 3.2 Host 2 (`20.0.1.3`): Install `pqc-check` on the Compromised Linux Host
-Download the standalone static binary `pqc-check-v4-ips-linux-amd64` to the second Debian host (`20.0.1.3`) to simulate data exfiltration via experimental PQC:
-
-* **Google Drive Direct Download:** `https://drive.google.com/uc?id=167YiE-v0UZgASufctgmo4qYNUG5pO2dX&export=download`
-
-```bash
-chmod +x pqc-check-v4-ips-linux-amd64
+which pqc-check                    # /usr/local/bin/pqc-check
+# If it is missing (the repository was not public when the VM booted):
+sudo get-pqc-check
 ```
 
 **Supported Modes of `pqc-check`:**
-1. **Default Mode (`./pqc-check-v4-ips-linux-amd64 https://<target>`):** Offers NIST `PQC-Standard` (`X25519MLKEM768`) with classical fallback (`X25519`, `P-256`), mimicking a modern browser.
+1. **Default Mode (`pqc-check https://<target>`):** Offers NIST `PQC-Standard` (`X25519MLKEM768`) with classical fallback (`X25519`, `P-256`), mimicking a modern browser.
 2. **Strict Standard PQC Mode (`--strict-pqc-only`):** Offers *only* NIST `ML-KEM` groups with zero classical fallback.
 3. **Experimental Open-Source PQC Mode (`--experimental-pqc-only`):** Sends a custom TLS 1.3 `ClientHello` advertising *only* experimental open-source OQS algorithms (`FrodoKEM`, `BIKE`, `HQC` across both modern OQS code points `0xfe13..0xfe33` and PAN-OS ThreatVault signature code points `0x0200..0x2f80`), simulating an internal threat actor attempting to evade inspection.
+
+### 3.3 What Is Already Configured on the NGFW
+
+| Item | Value |
+| :--- | :---- |
+| Dataplane | `ethernet1/1` (zone `data`): single-arm GENEVE (NSI). Loopbacks in zone `gcp-lb-check` answer the ILB health check. |
+| Address objects | `customer-vpc` (`20.0.1.0/24`), `pqc-web-server` (`20.0.1.2`), `pqc-compromised-host` (`20.0.1.3`) |
+| Security policy | `gcp-lb-check-allow`, `data-allow` (`data` → `data`; profiles: antivirus / anti-spyware `default`, vulnerability `lab-vulnerability-protection` covering all severities) |
+| Certificates | `decrypt-root-ca` (Trusted Root CA), `ngfw-forward-trust` (**Forward Trust**), `ngfw-forward-untrust` (**Forward Untrust**), imported by `02-configure-ngfw.sh` |
+| Host trust | Both hosts trust `decrypt-root-ca` (`03-trust-ca.sh`) |
+| **Not configured** | Decryption profiles, decryption policy rules and PQC signature exceptions. You build them in the use cases below. |
 
 ---
 
@@ -138,17 +145,14 @@ Internal legacy clients, scripts, and IoT appliances rely on older cryptographic
 
 ### 4.2 NGFW Configuration Steps
 
-1. **Configure Forward Trust & Forward Untrust Certificates:**
-   * Navigate to **`Device > Certificate Management > Custom Certificates`** (or `Certificates` in earlier releases).
-   * Click **`Generate`** to create `Lab-Forward-Trust-CA`:
-     * **Common Name:** `ngfw-trust.lab.local`
-     * **Certificate Authority:** Checked
-     * **Algorithm:** `RSA` (`4096 bits`) or `ECDSA` (`384 bits` - CNSA 1.0 compliant), **Digest:** `sha384`.
-     * Open the generated certificate and check **`Forward Trust Certificate`** (and `Trusted Root CA`).
-   * Click **`Generate`** to create `Lab-Forward-Untrust-CA`:
-     * **Common Name:** `ngfw-untrust.lab.local`
-     * **Certificate Authority:** Checked
-     * Open the generated certificate and check **`Forward Untrust Certificate`**.
+1. **Review the Forward Trust & Forward Untrust Certificates (pre-imported):**
+   * Navigate to **`Device > Certificate Management > Certificates`**.
+   * `02-configure-ngfw.sh` has already imported the Terraform-generated lab CAs:
+     * **`decrypt-root-ca`**: root CA, marked **`Trusted Root CA`**. Both Debian hosts trust it (`03-trust-ca.sh`).
+     * **`ngfw-forward-trust`**: intermediate CA signed by `decrypt-root-ca`, marked **`Forward Trust Certificate`**. The NGFW signs the impersonated server certificates with it.
+     * **`ngfw-forward-untrust`**: separate self-signed CA, marked **`Forward Untrust Certificate`**, used when the real server certificate is untrusted.
+   * Open each certificate and confirm the flags. Note that the private keys show as encrypted: they were imported over the XML API, not through bootstrap.
+   * *(Optional, for learning)* You could instead **`Generate`** your own CA (for example `ECDSA 384`/`sha384`, CNSA 1.0) and mark it as Forward Trust. In that case also install its certificate on the hosts (`/usr/local/share/ca-certificates/` + `sudo update-ca-certificates`), otherwise `curl` fails with `certificate verify failed`.
 
 2. **Create the Outbound PQC Decryption Profile:**
    * Navigate to **`Objects > Decryption > Decryption Profile`** and click **`Add`**.
@@ -212,7 +216,7 @@ External users using modern browsers (Chrome 131+, Edge 131+, Firefox 132+, Safa
 1. **Import the Internal Server Certificate & Private Key:**
    * Navigate to **`Device > Certificate Management > Custom Certificates`** and click **`Import`**.
    * **Certificate Name:** `Lab-Inbound-Nginx-Cert`
-   * **File Format:** `PKCS12` (upload `/tmp/ngfw-inbound-cert.p12` from Section 3.1 and enter the passphrase).
+   * **File Format:** `PKCS12`. Upload `ngfw-inbound-cert.p12` and enter the passphrase `Pal0Alt0Lab!`. The file is `/tmp/ngfw-inbound-cert.p12` on Host 1 (Section 3.1); `03-trust-ca.sh` copied it to `keys/ngfw-inbound-cert.p12` in Cloud Shell, so get it onto your laptop with `cloudshell download keys/ngfw-inbound-cert.p12`.
 
 2. **Create the Inbound PQC Decryption Profile:**
    * Navigate to **`Objects > Decryption > Decryption Profile`** and click **`Add`**.
@@ -249,13 +253,18 @@ External users using modern browsers (Chrome 131+, Edge 131+, Firefox 132+, Safa
 
 ### 5.3 Verification & Proof of Value
 
+> [!NOTE]
+> With Google Cloud NSI the NGFW has **no public IP of its own**. External clients connect to the **public IP of `pqc-web-server`**. The customer VPC's ingress intercept rule (priority 10) steers the connection through GENEVE to the NGFW, which terminates the PQC TLS session transparently. Get the IP from the output of `03-trust-ca.sh`, or with:
+> `gcloud compute instances list --filter=name=pqc-web-server --format='value(networkInterfaces[0].accessConfigs[0].natIP)'`
+
 1. **External Browser Verification (Chrome / Edge):**
-   * Browse to `https://<NGFW_Public_IP>`.
+   * Browse to `https://<pqc-web-server_Public_IP>` (accept the self-signed `pqc-test.lab.local` certificate warning).
    * Open Developer Tools (`F12`) $\rightarrow$ **`Security`** tab $\rightarrow$ select the origin.
    * **Connection Details:** Displays **`Protocol: TLS 1.3`** and **`Key exchange: X25519MLKEM768`**.
-2. **CLI Verification Using `pqc-check`:**
+2. **CLI Verification Using `pqc-check`** (from an external client, for example Cloud Shell after copying the binary from `hosts-scripts/` in the cloned repository):
    ```bash
-   ./pqc-check-v4-ips-linux-amd64 https://<NGFW_Public_IP>
+   chmod +x hosts-scripts/pqc-check-v4-ips-linux-amd64
+   ./hosts-scripts/pqc-check-v4-ips-linux-amd64 https://<pqc-web-server_Public_IP>
    ```
    **Expected Output:**
    ```text
@@ -306,8 +315,8 @@ Run the following three comparative tests from the compromised Linux host (**Hos
 #### Step 1: Baseline Proof — Direct Connection Without NGFW Decryption Block (`No-Decrypt`)
 When the traffic is not blocked by Decryption Policy, run `pqc-check` in `--experimental-pqc-only` mode against live OQS experimental ports (`6017` for pure `frodo640aes`, or `6043` for hybrid `x25519_frodo640aes`):
 ```bash
-./pqc-check-v4-ips-linux-amd64 --experimental-pqc-only https://test.openquantumsafe.org:6017
-./pqc-check-v4-ips-linux-amd64 --experimental-pqc-only https://test.openquantumsafe.org:6043
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6017
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6043
 ```
 **Baseline Output (Without Decryption Block):**
 ```text
@@ -322,8 +331,8 @@ Experimental PQC   : true
 #### Step 2: Active Prevention — NGFW Outbound Decryption Policy Active (`PQC-Experimental` Disabled)
 With the **`Outbound-PQC-Forward-Proxy`** (`Action: Decrypt`) rule enabled covering ports `6002-6061`, re-run the exact same experimental PQC evasion command:
 ```bash
-./pqc-check-v4-ips-linux-amd64 --experimental-pqc-only https://test.openquantumsafe.org:6017
-./pqc-check-v4-ips-linux-amd64 --experimental-pqc-only https://test.openquantumsafe.org:6043
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6017
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6043
 ```
 **Expected Output (Blocked by NGFW):**
 ```text
@@ -338,7 +347,7 @@ Result             : BLOCKED BY TLS ALERT / DROPPED BY FIREWALL
 #### Step 3: Side-by-Side Comparison with Sanctioned NIST Standard PQC (`ML-KEM`)
 From the same internal host, connect to the OQS standard `ML-KEM` port (`6006`) or Cloudflare (`443`):
 ```bash
-./pqc-check-v4-ips-linux-amd64 https://test.openquantumsafe.org:6006
+pqc-check https://test.openquantumsafe.org:6006
 ```
 **Expected Output:**
 ```text
