@@ -131,7 +131,7 @@ if [ "$FAIL" -eq 0 ] && [ "$REMOVE" = 0 ]; then
   echo "  Firewall web UI  : https://${FW_IP:-<firewall-mgmt-ip>}  (admin / password: cat keys/admin_password)"
   echo "  Web server (UC2) : https://${WEB_IP:-<pqc-web-server-public-ip>}"
   echo "  Compromised host : gcloud compute ssh pqc-compromised-host --tunnel-through-iap --project $CONSUMER_PROJECT"
-  echo "Follow PANW-PQC-Lab-Guide.md for the three PQC use cases."
+  echo "Continue with README.md, Module 1 / Task 1.6 (lab tour), then Modules 2-4 (the PQC use cases)."
 elif [ "$FAIL" -ne 0 ]; then
   printf '\033[1;31m%s problem(s).\033[0m Re-run ./03-trust-ca.sh when fixed.\n' "$FAIL"
 fi

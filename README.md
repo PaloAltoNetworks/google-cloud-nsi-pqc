@@ -1,20 +1,65 @@
-# Post-Quantum Cryptography (PQC) Lab: Palo Alto Networks VM-Series with Google Cloud Network Security Integration
+# Palo Alto Networks Post-Quantum Cryptography (PQC) Lab on Google Cloud NSI
 
-This lab deploys Palo Alto Networks VM-Series firewalls into Google Cloud using the *in-line* (packet intercept) model of [Network Security Integration](https://cloud.google.com/network-security-integration/docs/nsi-overview) (NSI). You then use them to explore the **Post-Quantum Cryptography (PQC)** capabilities of PAN-OS 12.1.2+:
-
-| # | Use case | What the firewall does |
-| - | -------- | ---------------------- |
-| 1 | **Outbound quantum-safe cipher translation** (SSL Forward Proxy) | Accepts classical TLS from a legacy client and upgrades the connection to the internet to `TLS 1.3 + X25519MLKEM768`. |
-| 2 | **Inbound quantum-safe cipher translation** (SSL Inbound Inspection) | Terminates `ML-KEM` TLS from modern browsers, inspects the traffic, and bridges it to a legacy classical-TLS server. |
-| 3 | **Unsanctioned / experimental PQC detection and prevention** | Blocks evasion attempts with experimental open-source PQC (`FrodoKEM`, `BIKE`, `HQC`), both on decrypted traffic (decryption profile) and on undecrypted traffic (IPS signatures 93487-93506). |
-
-The hands-on PQC steps are in **[PANW-PQC-Lab-Guide.md](PANW-PQC-Lab-Guide.md)**. This README covers how to build the environment.
+In this hands-on lab you deploy Palo Alto Networks VM-Series firewalls into Google Cloud with the *in-line* (packet intercept) model of [Network Security Integration](https://cloud.google.com/network-security-integration/docs/nsi-overview) (NSI). You then use **PAN-OS 12.1.2+** to secure a customer VPC against quantum-era threats without changing any application or endpoint.
 
 <br>
 
-## Architecture
+## Overview
 
-NSI uses a *producer/consumer* model. The **producer** project runs the firewalls behind an internal passthrough load balancer. The **consumer** (customer) project holds the workloads. A network firewall policy in the customer VPC intercepts their traffic and sends it to the firewalls over GENEVE (UDP 6081). The VM-Series runs in **single-arm** mode with a single dataplane interface (`ethernet1/1`).
+### Why PQC, and why now
+
+As Cryptographically Relevant Quantum Computers (CRQCs) advance, organizations face an immediate threat from **"Harvest Now, Decrypt Later" (HNDL)** attacks: adversaries capture encrypted traffic today and decrypt it later with Shor's algorithm. At the same time, browser vendors (Chrome enables `X25519MLKEM768` by default and plans to deprecate ECDSA P-256 CA chains in March 2027) and regulatory frameworks (NIST FIPS 203/204/205, CNSA 1.0/2.0) are forcing rapid cryptographic modernization.
+
+Migrating legacy applications, operating systems and IoT devices to PQC takes years. Meanwhile, malicious insiders or malware can abuse open-source experimental PQC libraries (OpenQuantumSafe `FrodoKEM`, `BIKE`, `HQC`) to build encrypted channels that traditional controls cannot inspect.
+
+**Palo Alto Networks NGFWs running PAN-OS 12.1.2+ address these challenges at the network layer:**
+
+| # | Use case | What the firewall does | Module |
+| - | -------- | ---------------------- | ------ |
+| 1 | **Outbound quantum-safe cipher translation** (SSL Forward Proxy) | Accepts classical TLS from a legacy client and upgrades the internet leg to NIST `ML-KEM` (`TLS 1.3 + X25519MLKEM768`). | [Module 2](#module-2-use-case-1-outbound-quantum-safe-cipher-translation) |
+| 2 | **Inbound quantum-safe cipher translation** (SSL Inbound Inspection) | Terminates `ML-KEM` TLS from modern browsers, inspects the payload with Cloud-Delivered Security Services, and bridges to a legacy classical-TLS server. | [Module 3](#module-3-use-case-2-inbound-quantum-safe-cipher-translation) |
+| 3 | **Unsanctioned / experimental PQC detection and prevention** | Blocks evasion attempts with experimental PQC (`FrodoKEM`, `BIKE`, `HQC`) on decrypted traffic (decryption profile) and on undecrypted traffic (IPS signatures 93487–93506). | [Module 4](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion) |
+
+### What you will learn
+
+* How Google Cloud NSI steers VPC traffic transparently to a VM-Series over GENEVE (single-arm, no routing changes).
+* How to build decryption profiles with the **PQC-Standard** / **PQC-Experimental** key-exchange settings and the **Post-Quantum preferred** session options.
+* How to prove each result with the decryption log, `pqc-check`, Cloudflare's trace endpoint, the nginx backend log and PAN-OS CLI counters.
+
+### Lab at a glance
+
+| Module | Content | Time |
+| ------ | ------- | ---- |
+| [Module 1](#module-1-build-the-lab-environment) | Deploy the firewall and NSI, configure certificates, trust the CA, tour the lab | ~30 min (mostly waiting) |
+| [Module 2](#module-2-use-case-1-outbound-quantum-safe-cipher-translation) | Use Case 1: outbound PQC cipher translation | ~20 min |
+| [Module 3](#module-3-use-case-2-inbound-quantum-safe-cipher-translation) | Use Case 2: inbound PQC cipher translation | ~20 min |
+| [Module 4](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion) | Use Case 3: detect and block experimental PQC | ~25 min |
+| [Module 5](#module-5-wrap-up) | Wrap-up and clean-up | ~5 min |
+
+<details>
+<summary><b>Table of contents</b></summary>
+
+* [Overview](#overview)
+* [Lab topology](#lab-topology)
+* [Before you begin](#before-you-begin)
+* [Module 1: Build the Lab Environment](#module-1-build-the-lab-environment)
+* [Module 2: Use Case 1, Outbound Quantum-Safe Cipher Translation](#module-2-use-case-1-outbound-quantum-safe-cipher-translation)
+* [Module 3: Use Case 2, Inbound Quantum-Safe Cipher Translation](#module-3-use-case-2-inbound-quantum-safe-cipher-translation)
+* [Module 4: Use Case 3, Detect and Block Experimental PQC Evasion](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion)
+* [Module 5: Wrap-up](#module-5-wrap-up)
+* [Appendix A: NGFW CLI quick reference](#appendix-a-ngfw-cli-quick-reference)
+* [Appendix B: Architecture deep dive](#appendix-b-architecture-deep-dive)
+* [Appendix C: Lab platform, pre-creating the environment](#appendix-c-lab-platform-pre-creating-the-environment)
+* [Appendix D: Troubleshooting](#appendix-d-troubleshooting)
+* [Appendix E: Clean up](#appendix-e-clean-up)
+* [Appendix F: Repository layout](#appendix-f-repository-layout)
+
+</details>
+
+<br>
+## Lab topology
+
+NSI uses a *producer/consumer* model. The **producer** project runs the VM-Series firewall(s) behind an internal passthrough load balancer. The **consumer** (customer) project holds the workloads. A network firewall policy in the customer VPC intercepts their **inbound and outbound** traffic and sends it to the firewall over a GENEVE tunnel (UDP 6081). The firewall runs in **single-arm** mode with one dataplane interface (`ethernet1/1`): it decapsulates, inspects, decrypts and translates, then returns allowed packets through the tunnel.
 
 <img src="images/diagram.png" width="100%">
 
@@ -35,16 +80,727 @@ External Internet                    Security Inspection               Customer 
                                                                     +-----------------------------------------+
 ```
 
+| Component | Where | Role in the lab |
+| :-------- | :---- | :-------------- |
+| **VM-Series NGFW** (`pqc-panw-firewall-*`) | Producer project | PAN-OS 12.1.2+ (`vmseries-flex-bundle2-1223`), single-arm GENEVE on `ethernet1/1`. 1 firewall by default; the scripts support more. |
+| **`pqc-web-server`** (`20.0.1.2`, public IP) | Customer VPC | Debian 12. **nginx with classical TLS only** (UC 2 backend) and system `curl` with OpenSSL 3.0, which has no PQC (UC 1 legacy client). |
+| **`pqc-compromised-host`** (`20.0.1.3`) | Customer VPC | Debian 12. Simulates an insider or compromised workload exfiltrating data with `pqc-check --experimental-pqc-only` (UC 3). |
+| **Cloudflare** (`:443`) | Internet | PQC-ready service; `/cdn-cgi/trace` reports the negotiated key exchange (UC 1). |
+| **test.openquantumsafe.org** | Internet | OQS interoperability server. `:6006` = ML-KEM (sanctioned), `:6017` / `:6043` = FrodoKEM (the "C2" in UC 3). |
+| **Your browser** (Chrome / Edge 131+) | Your laptop | Modern PQC-capable external client (UC 2). |
+
+<br>
+
+## Before you begin
+
+### Requirements
+
+* **Two Google Cloud projects:** a **producer** project for the firewall, and the **customer** (consumer) project that the lab platform has already prepared with `customer-vpc` and the two Debian hosts (see [Appendix C](#appendix-c-lab-platform-pre-creating-the-environment)).
+* **[Cloud Shell](https://shell.cloud.google.com)**, which includes `terraform`, `gcloud`, `openssl`, `python3` and `curl`.
+* **A modern browser** (Chrome / Edge 131+, Firefox 132+, Safari on macOS 15+) for Use Case 2.
+* **IAM roles:**
+
+  | Scope | Roles |
+  | :---- | :---- |
+  | Producer project | `roles/compute.admin`, `roles/iam.serviceAccountAdmin`, `roles/iam.serviceAccountUser`, `roles/resourcemanager.projectIamAdmin`, `roles/storage.admin`, `roles/monitoring.editor`, `roles/networksecurity.interceptDeploymentAdmin`, `roles/serviceusage.serviceUsageAdmin` |
+  | Customer project | `roles/compute.networkAdmin`, `roles/compute.securityAdmin`, `roles/networksecurity.interceptEndpointAdmin`, `roles/networksecurity.securityProfileAdmin`, `roles/iap.tunnelResourceAccessor`, `roles/compute.instanceAdmin.v1` |
+  | Producer project, for your identity as the consumer | `roles/networksecurity.interceptDeploymentExternalUser`. `deploy.sh` grants it automatically when it can. |
+
+### Conventions used in this guide
+
+| Marker | Where to run or do it |
+| :----- | :-------------------- |
+| 🖥️ **Cloud Shell** | Your Cloud Shell terminal, in the cloned repository directory |
+| 🐧 **pqc-web-server** / 🐧 **pqc-compromised-host** | An SSH session on that Debian host (`gcloud compute ssh <host> --tunnel-through-iap`) |
+| 🔥 **NGFW web UI** | The firewall web interface, `https://<firewall-mgmt-ip>` |
+| ⌨️ **NGFW CLI** | An SSH session on the firewall: `ssh -i keys/panw_admin admin@<firewall-mgmt-ip>` |
+| 🌐 **Browser** | A browser on your laptop |
+
+UI paths are written as **Objects › Decryption › Decryption Profile**. Each task ends with the expected output, and each module ends with a ✅ **Checkpoint**.
+
+<br>
+---
+
+## Module 1: Build the Lab Environment
+
+**Goal:** deploy the VM-Series and NSI, finish the firewall configuration, and get to know the pre-built lab.
+**Time:** ~30 minutes, mostly waiting for the firewall to boot.
+
+### Task 1.1: Open Cloud Shell and clone the repository
+
+🖥️ **Cloud Shell**: open [Cloud Shell](https://shell.cloud.google.com), select the **customer** project, and clone the lab repository:
+
+```bash
+gcloud config set project <CUSTOMER_PROJECT_ID>
+git clone https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc.git
+cd google-cloud-nsi-pqc
+```
+
+Confirm that the pre-built lab environment exists:
+
+```bash
+gcloud compute instances list --filter="name~^pqc-" --format="table(name,status,networkInterfaces[0].networkIP)"
+```
+
+**Expected output:**
+
+```text
+NAME                  STATUS   NETWORK_IP
+pqc-compromised-host  RUNNING  20.0.1.3
+pqc-web-server        RUNNING  20.0.1.2
+```
+
+### Task 1.2: Deploy the producer and consumer
+
+🖥️ **Cloud Shell**: run the deployment script with your **producer** (firewall) project:
+
+```bash
+./deploy.sh --producer-project <PRODUCER_PROJECT_ID>
+```
+
+Answer `yes` to each Terraform apply (or add `--yes`). The script:
+
+1. checks the tools, your login, the existing `customer-vpc`, and its region;
+2. generates the firewall admin password (`keys/admin_password`) and SSH key (`keys/panw_admin`). Only the password **hash** goes to Terraform;
+3. enables the APIs and grants you `interceptDeploymentExternalUser` on the producer project;
+4. applies **`producer/`**: VPCs, internal load balancer (one forwarding rule per zone), the firewall instance group, `bootstrap.xml` (loopbacks = forwarding-rule IPs, zones, routing, security rules), the decryption CAs and the intercept deployment group;
+5. applies **`consumer/`**: intercept endpoint group, association with `customer-vpc`, security profile and group, and network firewall policy. No VMs are created.
+
+**Expected output (end):**
+
+```text
+[OK]   Deployment finished.
+export PRODUCER_PROJECT=<PRODUCER_PROJECT_ID>
+...
+export DEPLOYMENT_GROUP=projects/<PRODUCER_PROJECT_ID>/locations/global/interceptDeploymentGroups/pqc-deployment-group
+...
+[INFO] The firewall(s) need 10-15 minutes to boot. Next step:
+
+    ./01-verify-lab.sh --wait
+```
+
+> [!TIP]
+> Other options: `--consumer-project` (default: the current gcloud project), `--region` (default: the region of `customer-vpc`), `--prefix` (default `pqc`), `--plan` (dry run).
+
+### Task 1.3: Verify that the firewall is up
+
+🖥️ **Cloud Shell**: the firewall needs 10–15 minutes to boot and load its bootstrap configuration. Let the script wait for it:
+
+```bash
+./01-verify-lab.sh --wait
+```
+
+The check is read-only and covers every firewall in the instance group:
+
+| Section | Checks |
+| :------ | :----- |
+| 1. Firewall instances | Every `pqc-panw-firewall-*` instance is `RUNNING` |
+| 2. Forwarding rules / bootstrap | Forwarding-rule IPs = loopbacks rendered into `bootstrap.xml`; the file is in the bucket, well-formed, and contains no private keys |
+| 3. NSI producer | Intercept deployment group and per-zone deployments are `ACTIVE` |
+| 4. NSI consumer | Endpoint group and association are `ACTIVE`, the firewall policy is associated with `customer-vpc`, both hosts are `RUNNING` |
+| 5. LB health | All health checks (forwarding rules × firewalls) are `HEALTHY` |
+| 6. Firewall (XML API) | Login, chassis ready, PAN-OS ≥ 12.1.2, last commit OK, licences, content version |
+
+**Expected output (end):**
+
+```text
+All checks passed - the firewall(s) are up.
+
+Next step:   ./02-configure-ngfw.sh
+```
+
+### Task 1.4: Configure the firewall: certificates, SSL Forward Proxy and content
+
+The loopbacks and security policy are already in `bootstrap.xml`. Certificates with private keys can't go there: PAN-OS encrypts a key with its master key only when it is imported through the API or UI, and a plain PEM key in bootstrap breaks every commit. This script imports them.
+
+🖥️ **Cloud Shell**:
+
+```bash
+./02-configure-ngfw.sh
+```
+
+For every firewall, the script imports the Terraform-generated certificates, wires them into SSL decryption, commits, and installs the latest Applications & Threats content (the PQC signatures need content ≥ 8692):
+
+| Certificate | Private key | Used as |
+| :---------- | :---------- | :------ |
+| `decrypt-root-ca` | — | **Trusted Root CA** |
+| `ngfw-forward-trust` | ✔ (stored encrypted) | **Forward Trust Certificate**. Signs the impersonated server certificates. |
+| `ngfw-forward-untrust` | ✔ (stored encrypted) | **Forward Untrust Certificate**. Used when the real server certificate is untrusted. |
+
+**Expected output (end):**
+
+```text
+  [OK]   pqc-panw-firewall-xxxx: imported ngfw-forward-trust
+  [OK]   pqc-panw-firewall-xxxx: SSL Forward Proxy: Forward Trust = ngfw-forward-trust, ...
+  [OK]   pqc-panw-firewall-xxxx: commit (job 4)
+  [OK]   pqc-panw-firewall-xxxx: content 9xxx-xxxx includes the PQC signatures (Threat IDs 93487-93506)
+
+All firewall(s) configured.
+```
+
+> [!NOTE]
+> The script is safe to re-run. It deliberately does **not** create decryption profiles, decryption rules or PQC signature exceptions; you build those in Modules 2–4.
+
+### Task 1.5: Make the lab hosts trust the decryption CA
+
+With SSL Forward Proxy, the firewall re-signs server certificates with `ngfw-forward-trust`. The hosts must trust its root, otherwise `curl` fails with `certificate verify failed`.
+
+🖥️ **Cloud Shell**:
+
+```bash
+./03-trust-ca.sh
+```
+
+The script connects to both hosts over IAP SSH, installs `decrypt-root-ca` into the Debian trust store (`update-ca-certificates`), and checks the result. It also copies the web server's PKCS#12 bundle to `keys/ngfw-inbound-cert.p12` for Module 3.
+
+**Expected output (end):**
+
+```text
+The lab environment is ready.
+  Firewall web UI  : https://<firewall-mgmt-ip>  (admin / password: cat keys/admin_password)
+  Web server (UC2) : https://<pqc-web-server-public-ip>
+  Compromised host : gcloud compute ssh pqc-compromised-host --tunnel-through-iap --project <CUSTOMER_PROJECT_ID>
+```
+
+📝 Note down the **firewall web UI** address and the **web server public IP**; you need them in the next modules.
+
+### Task 1.6: Tour the lab
+
+**1. Log in to the firewall.** 🖥️ **Cloud Shell**: show the admin password, then 🔥 open `https://<firewall-mgmt-ip>` and log in as `admin`:
+
+```bash
+cat keys/admin_password
+```
+
+🔥 **NGFW web UI**: review what is already configured:
+
+| Where | What you should see |
+| :---- | :------------------ |
+| **Network › Interfaces** | `ethernet1/1` (layer 3, DHCP, zone `data`): the GENEVE dataplane. `loopback.N` (one per zone) carrying the load-balancer IPs, zone `gcp-lb-check`. |
+| **Objects › Addresses** | `customer-vpc` (`20.0.1.0/24`), `pqc-web-server` (`20.0.1.2`), `pqc-compromised-host` (`20.0.1.3`) |
+| **Policies › Security** | `gcp-lb-check-allow` (LB health checks) and `data-allow` (`data` → `data`; antivirus / anti-spyware `default`, vulnerability `lab-vulnerability-protection`) |
+| **Device › Certificate Management › Certificates** | `decrypt-root-ca`, `ngfw-forward-trust`, `ngfw-forward-untrust` |
+| **Policies › Decryption** | *Empty*: you build the rules in Modules 2–4 |
+
+**2. Explore Host 1 (legacy web server).** 🖥️ **Cloud Shell**: `gcloud compute ssh pqc-web-server --tunnel-through-iap`, then 🐧 **pqc-web-server**:
+
+```bash
+systemctl is-active nginx                                   # active
+openssl version                                             # OpenSSL 3.0.x - no native PQC
+grep -E 'ssl_protocols|ssl_ecdh_curve' /etc/nginx/sites-available/default
+```
+
+**Expected output:**
+
+```text
+active
+OpenSSL 3.0.x ...
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ecdh_curve X25519:prime256v1:secp384r1;
+```
+
+nginx offers **classical curves only** (no ML-KEM) and logs every handshake to `/var/log/nginx/tls_debug.log` (`tls=… cipher=… curve=…`). Its self-signed certificate (`CN=pqc-test.lab.local`, SANs include the public IP) is exported as `/tmp/ngfw-inbound-cert.p12`, passphrase `Pal0Alt0Lab!`. Type `exit` to leave.
+
+**3. Explore Host 2 (compromised host).** 🖥️ **Cloud Shell**: `gcloud compute ssh pqc-compromised-host --tunnel-through-iap`, then 🐧 **pqc-compromised-host**:
+
+```bash
+which pqc-check                                             # /usr/local/bin/pqc-check
+```
+
+> [!TIP]
+> If `pqc-check` is missing (the GitHub repository was not public when the VM booted), run `sudo get-pqc-check`.
+
+`pqc-check` is a standalone TLS 1.3 client with three modes:
+
+| Mode | Command | ClientHello offers |
+| :--- | :------ | :----------------- |
+| **Default** | `pqc-check https://<target>` | NIST `PQC-Standard` (`X25519MLKEM768`) with classical fallback (`X25519`, `P-256`), like a modern browser |
+| **Strict standard PQC** | `pqc-check --strict-pqc-only https://<target>` | *Only* NIST `ML-KEM` groups, no classical fallback |
+| **Experimental PQC** | `pqc-check --experimental-pqc-only https://<target>` | *Only* experimental OQS algorithms (`FrodoKEM`, `BIKE`, `HQC`), on both OQS code points `0xfe13..0xfe33` and PAN-OS ThreatVault code points `0x0200..0x2f80`. This simulates an attacker trying to evade inspection. |
+
+Keep this SSH session open for Module 4.
+
+### ✅ Checkpoint: Module 1
+
+- [ ] `./01-verify-lab.sh` passes with all health checks `HEALTHY`
+- [ ] `./02-configure-ngfw.sh` imported the three certificates and installed content ≥ 8692
+- [ ] `./03-trust-ca.sh` reports both hosts **TRUSTED**
+- [ ] You can log in to the firewall web UI and SSH to both hosts
+
+<br>
+---
+
+## Module 2: Use Case 1, Outbound Quantum-Safe Cipher Translation
+
+**Goal:** a legacy client that only speaks classical TLS reaches an internet service over **`TLS 1.3 + X25519MLKEM768`**, translated by the firewall (SSL Forward Proxy).
+**Time:** ~20 minutes.
+
+### Objective and business value
+
+Internal legacy clients, scripts and IoT appliances rely on older crypto libraries (OpenSSL 3.0.x, legacy OS stacks) that cannot negotiate PQC. As an **outbound quantum-safe cipher translation proxy**, the NGFW accepts classical TLS from the internal host and upgrades the internet leg to quantum-resistant `ML-KEM`. This protects outbound data in transit from HNDL attacks with no change on the client.
+
+```text
+pqc-web-server (curl, OpenSSL 3.0)  --TLS 1.3 / X25519 (classical)-->  NGFW  --TLS 1.3 / X25519MLKEM768-->  cloudflare.com
+```
+
+### Task 2.1: Baseline, a classical client without decryption
+
+🐧 **pqc-web-server**: the system `curl` has no PQC support. Ask Cloudflare's trace endpoint which key exchange it negotiated:
+
+```bash
+curl -s https://cloudflare.com/cdn-cgi/trace | grep -E "tls=|kex="
+```
+
+**Expected output:**
+
+```text
+tls=TLSv1.3
+kex=X25519
+```
+
+The traffic already flows through the firewall (NSI intercept), but it is not decrypted, so the legacy client's classical `X25519` reaches Cloudflare unchanged: the session is **not quantum-safe**.
+
+### Task 2.2: Review the Forward Trust and Forward Untrust certificates
+
+🔥 **NGFW web UI**: go to **Device › Certificate Management › Certificates**. `02-configure-ngfw.sh` imported the Terraform-generated lab CAs:
+
+| Certificate | Flag | Purpose |
+| :---------- | :--- | :------ |
+| `decrypt-root-ca` | **Trusted Root CA** | Root of the chain. Both hosts trust it (Task 1.5). |
+| `ngfw-forward-trust` | **Forward Trust Certificate** | Intermediate signed by `decrypt-root-ca`. The NGFW signs the impersonated server certificates with it. |
+| `ngfw-forward-untrust` | **Forward Untrust Certificate** | Separate self-signed CA, used when the real server certificate is untrusted, so the client still sees an error. |
+
+Open each certificate and confirm the flags. The private keys are stored **encrypted**, because they were imported over the XML API and not through bootstrap.
+
+> [!TIP]
+> *(Optional, for learning)* You can **Generate** your own CA instead (for example `ECDSA 384` / `sha384`, CNSA 1.0) and mark it as Forward Trust. You then have to install its certificate on the hosts too (`/usr/local/share/ca-certificates/` + `sudo update-ca-certificates`), otherwise `curl` fails with `certificate verify failed`.
+
+### Task 2.3: Create the outbound PQC decryption profile
+
+🔥 **NGFW web UI**: go to **Objects › Decryption › Decryption Profile** and click **Add**.
+
+* **Name:** `Outbound-PQC-Translation-Profile`
+* **SSL Decryption › SSL Forward Proxy** tab:
+  * ☑ **Block sessions with expired certificates**
+  * ☑ **Block sessions with untrusted issuers**
+  * ☑ **Block sessions with unsupported versions**
+  * ☑ **Block sessions with unsupported cipher suites**
+  * ☑ **Automatically Fetch Intermediate Certificates** (AIA fetching)
+* **SSL Decryption › SSL Protocol Settings** tab:
+  * **Min Version:** `TLSv1.2` · **Max Version:** `Max`
+  * **Key Exchange Algorithms › Classical:** keep `ECDHE`, `RSA`, `DHE` enabled
+  * **Key Exchange Algorithms › Post-quantum Cryptography (PQC):**
+    * ☑ **PQC-Standard** (NIST `ML-KEM`)
+    * ☐ **PQC-Experimental**: leave **unchecked** (this matters in Module 4)
+  * **Preferred Session Settings:**
+    * ☑ **Post-Quantum SSL preferred for Server-side session**: prefer `ML-KEM` on the NGFW-to-internet leg
+    * ☐ **Post-Quantum SSL preferred for Client-side session**: optional
+* Click **OK**.
+
+### Task 2.4: Create the outbound decryption rule
+
+🔥 **NGFW web UI**: go to **Policies › Decryption** and click **Add**.
+
+| Tab | Setting | Value |
+| :-- | :------ | :---- |
+| General | **Name** | `Outbound-PQC-Forward-Proxy` |
+| Source | **Source Zone** / **Source Address** | `data` / `customer-vpc` |
+| Destination | **Destination Zone** / **Destination Address** | `data` / `any` |
+| Service/URL Category | **Service** | `any`. This also covers the OQS test ports `6002-6061` used in Module 4. |
+| Options | **Action** / **Type** | `Decrypt` / `SSL Forward Proxy` |
+| Options | **Decryption Profile** | `Outbound-PQC-Translation-Profile` |
+| Options › Log Settings | ☑ **Log Successful SSL Handshake** · ☑ **Log Unsuccessful SSL Handshake** | |
+
+Click **OK**, then **Commit**.
+
+> [!NOTE]
+> With NSI single-arm mode, both directions of the customer VPC traffic enter and leave on `ethernet1/1`, so source and destination zone are both `data`. Restricting **Source Address** to `customer-vpc` keeps inbound internet connections (Module 3) out of this rule.
+
+### Task 2.5: Verify the quantum-safe translation
+
+🐧 **pqc-web-server**: run the exact same legacy command again:
+
+```bash
+curl -s https://cloudflare.com/cdn-cgi/trace | grep -E "tls=|kex="
+```
+
+**Expected output:**
+
+```text
+tls=TLSv1.3
+kex=X25519MLKEM768
+```
+
+`curl` succeeds without `-k` because the host trusts `decrypt-root-ca`. Confirm the certificate was issued by the firewall:
+
+```bash
+curl -sv https://cloudflare.com/cdn-cgi/trace -o /dev/null 2>&1 | grep -E "issuer:|SSL connection"
+```
+
+**Expected output:**
+
+```text
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 ...
+*  issuer: O=Palo Alto Networks PQC Lab; CN=PANW PQC Lab Forward Trust CA
+```
+
+🔥 **NGFW web UI**: go to **Monitor › Logs › Decryption**, enable the client- and server-side TLS columns, and open the `cloudflare.com` entry:
+
+| Leg | TLS version | Key exchange |
+| :-- | :---------- | :----------- |
+| Client side (host → NGFW) | `TLSv1.3` | classical `X25519` |
+| Server side (NGFW → Cloudflare) | `TLSv1.3` | **`X25519MLKEM768`** |
+
+### ✅ Checkpoint: Module 2
+
+- [ ] Before the rule, Cloudflare reported `kex=X25519`; after the rule, `kex=X25519MLKEM768`
+- [ ] The decryption log shows classical on the client side and `X25519MLKEM768` on the server side
+
+> **What just happened?** The legacy host never changed: it still offered only classical groups. The firewall terminated its TLS session with a certificate signed by `ngfw-forward-trust`, opened a new session to Cloudflare offering `ML-KEM` first (*Post-Quantum preferred for Server-side session*), and bridged the two. The internet leg, the one exposed to harvest-now-decrypt-later collection, is now quantum-safe.
+
+<br>
+---
+
+## Module 3: Use Case 2, Inbound Quantum-Safe Cipher Translation
+
+**Goal:** external browsers reach the legacy web server over **`X25519MLKEM768`**, while the server keeps speaking classical TLS. The firewall decrypts, inspects and translates (SSL Inbound Inspection).
+**Time:** ~20 minutes.
+
+### Objective and business value
+
+Modern browsers (Chrome 131+, Edge 131+, Firefox 132+, Safari on macOS 15+) offer `X25519MLKEM768` by default, but internal web servers often stay on legacy classical TLS stacks for years. With **SSL Inbound Inspection with quantum-safe cipher translation**, the NGFW presents a PQC-capable TLS 1.3 endpoint to external users, inspects the decrypted traffic for threats, and forwards it over classical TLS to the internal nginx server.
+
+```text
+Browser (Chrome / Edge)  --TLS 1.3 / X25519MLKEM768-->  NGFW (inspect)  --TLS 1.3 / classical ECDHE-->  pqc-web-server (nginx)
+```
+
+> [!IMPORTANT]
+> With Google Cloud NSI the firewall has **no public IP of its own**. External clients connect to the **public IP of `pqc-web-server`**. The customer VPC's ingress intercept rule (priority 10) steers the connection through GENEVE to the firewall, which terminates the PQC session transparently, so no DNAT is needed. Find the IP in the output of `03-trust-ca.sh`, or with:
+> ```bash
+> gcloud compute instances list --filter=name=pqc-web-server --format='value(networkInterfaces[0].accessConfigs[0].natIP)'
+> ```
+
+### Task 3.1: Baseline, the browser reaches the classical server directly
+
+🌐 **Browser**: open `https://<pqc-web-server-public-ip>` and accept the warning for the self-signed `pqc-test.lab.local` certificate. Then open **Developer Tools (F12) › Security** and select the origin.
+
+**Expected result:** the page *Legacy Internal Application Server (Classical Crypto Only)* loads, and **Key exchange** shows a **classical** group (`X25519`). The backend cannot negotiate PQC.
+
+### Task 3.2: Import the internal server certificate and key
+
+🖥️ **Cloud Shell**: download the PKCS#12 bundle that `03-trust-ca.sh` copied from the web server:
+
+```bash
+cloudshell download keys/ngfw-inbound-cert.p12
+```
+
+🔥 **NGFW web UI**: go to **Device › Certificate Management › Certificates** and click **Import**.
+
+* **Certificate Name:** `Lab-Inbound-Nginx-Cert`
+* **Certificate File:** `ngfw-inbound-cert.p12`
+* **File Format:** `Encrypted Private Key and Certificate (PKCS12)`
+* **Passphrase / Confirm Passphrase:** `Pal0Alt0Lab!`
+* Click **OK**.
+
+### Task 3.3: Create the inbound PQC decryption profile
+
+🔥 **NGFW web UI**: go to **Objects › Decryption › Decryption Profile** and click **Add**.
+
+* **Name:** `Inbound-PQC-to-Classical-Profile`
+* **SSL Decryption › SSL Inbound Inspection** tab:
+  * ☑ **Block sessions with unsupported versions**
+  * ☑ **Block sessions with unsupported cipher suites**
+* **SSL Decryption › SSL Protocol Settings** tab:
+  * **Min Version:** `TLSv1.2` · **Max Version:** `Max`
+  * **Key Exchange Algorithms › Classical:** keep `ECDHE`, `RSA`, `DHE` enabled
+  * **Key Exchange Algorithms › Post-quantum Cryptography (PQC):** ☑ **PQC-Standard**
+  * **Preferred Session Settings:**
+    * ☑ **Post-Quantum SSL preferred for Client-side session**: negotiate `ML-KEM` with external clients
+    * ☐ **Post-Quantum SSL preferred for Server-side session**: leave **unchecked** (the backend is classical)
+* Click **OK**.
+
+### Task 3.4: Create the inbound decryption rule
+
+🔥 **NGFW web UI**: go to **Policies › Decryption** and click **Add**.
+
+| Tab | Setting | Value |
+| :-- | :------ | :---- |
+| General | **Name** | `Inbound-PQC-Inspection` |
+| Source | **Source Zone** / **Source Address** | `data` / `any` |
+| Destination | **Destination Zone** / **Destination Address** | `data` / `pqc-web-server` |
+| Service/URL Category | **Service** | `service-https` |
+| Options | **Action** / **Type** | `Decrypt` / `SSL Inbound Inspection` |
+| Options | **Certificate** | `Lab-Inbound-Nginx-Cert` |
+| Options | **Decryption Profile** | `Inbound-PQC-to-Classical-Profile` |
+| Options › Log Settings | ☑ **Log Successful SSL Handshake** · ☑ **Log Unsuccessful SSL Handshake** | |
+
+Click **OK**, then **Commit**. The security rule `data-allow` already permits the traffic.
+
+> [!TIP]
+> If the server was cached as `TLS13_UNSUPPORTED` before the rule existed, clear the cache. ⌨️ **NGFW CLI**:
+> ```text
+> clear ssl-decrypt exclude-cache server 20.0.1.2:443 application ssl
+> debug dataplane reset ssl-decrypt session-cache
+> ```
+
+### Task 3.5: Verify from the client side
+
+🌐 **Browser**: reload `https://<pqc-web-server-public-ip>` in a new private window and check **Developer Tools › Security** again.
+
+**Expected result:** **Protocol: TLS 1.3**, **Key exchange: X25519MLKEM768**.
+
+🖥️ **Cloud Shell**: test with `pqc-check` as an external client, using the binary in the cloned repository:
+
+```bash
+chmod +x hosts-scripts/pqc-check-v4-ips-linux-amd64
+./hosts-scripts/pqc-check-v4-ips-linux-amd64 https://<pqc-web-server-public-ip>
+```
+
+**Expected output:**
+
+```text
+Result             : CONNECTED
+TLS Version        : TLS 1.3
+Key Exchange Group : X25519MLKEM768 (0x11ec)
+PQC Active         : true
+```
+
+### Task 3.6: Verify on the server side
+
+🐧 **pqc-web-server**: the backend log shows what nginx actually negotiated:
+
+```bash
+sudo tail -n 5 /var/log/nginx/tls_debug.log
+```
+
+**Expected output** (the curve is classical):
+
+```text
+<client-ip> - [..] "GET / HTTP/1.1" 200 tls=TLSv1.3 cipher=TLS_AES_256_GCM_SHA384 curve=X25519
+```
+
+⌨️ **NGFW CLI**: the PQC session counter increases with every translated session:
+
+```text
+show counter global name ssl_pqc_session_cnt
+```
+
+🔥 **NGFW web UI**: in **Monitor › Logs › Decryption**, the `Inbound-PQC-Inspection` entries show **client side `X25519MLKEM768`** translated to **server side classical ECDHE**.
+
+### ✅ Checkpoint: Module 3
+
+- [ ] Before the rule, the browser showed a classical key exchange; after it, `X25519MLKEM768`
+- [ ] `pqc-check` reports `PQC Active : true`, while the nginx log shows a classical curve
+- [ ] `ssl_pqc_session_cnt` increases
+
+> **What just happened?** The firewall used the server's own certificate and key (`Lab-Inbound-Nginx-Cert`) to terminate the external session with `ML-KEM` (*Post-Quantum preferred for Client-side session*), inspected the cleartext with the `data-allow` security profiles, and re-encrypted to nginx with the classical curves it supports. The internet-facing leg is quantum-safe; the legacy server needed no change.
+
+<br>
+---
+
+## Module 4: Use Case 3, Detect and Block Experimental PQC Evasion
+
+**Goal:** stop a compromised host from exfiltrating data over unsanctioned, experimental PQC, both when the traffic is decrypted and when it is not, while sanctioned NIST `ML-KEM` keeps working.
+**Time:** ~25 minutes.
+
+### Objective and business value
+
+Threat actors and red teams can compile open-source PQC toolkits (OpenQuantumSafe `FrodoKEM`, `BIKE`, `HQC`) to encrypt command-and-control (C2) channels, hoping the firewall can't decrypt them and lets them through uninspected. The NGFW stops this on two layers:
+
+| Layer | Traffic | Enforcement |
+| :---- | :------ | :---------- |
+| **A: Decryption profile** | Matches a `Decrypt` rule (SSL Forward Proxy) | `PQC-Experimental` is not allowed. The firewall strips the experimental groups and, when the client refuses any fallback (`--experimental-pqc-only`), **drops the session**. |
+| **B: IPS signatures** | Matches a `No Decrypt` rule | ThreatVault signatures (content 8692+, Threat IDs `93487`–`93506`) detect the experimental PQC groups in the cleartext `ClientHello` and **reset** the session. |
+
+In this module the compromised host plays the attacker, and `test.openquantumsafe.org` plays the external C2 server: port `6017` = pure `frodo640aes`, port `6043` = hybrid `x25519_frodo640aes`, port `6006` = sanctioned `ML-KEM`.
+
+### Task 4.1: Create a no-decrypt rule for the "C2" and run the baseline
+
+Your `Outbound-PQC-Forward-Proxy` rule (Module 2) decrypts **all** outbound ports. To see what an attacker gets when traffic is *not* decrypted, first exempt the C2 server.
+
+🔥 **NGFW web UI**: go to **Objects › Addresses** and click **Add**: **Name** `oqs-test-server`, **Type** `FQDN`, value `test.openquantumsafe.org`. Click **OK**.
+
+Go to **Policies › Decryption** and click **Add**:
+
+| Tab | Setting | Value |
+| :-- | :------ | :---- |
+| General | **Name** | `No-Decrypt-OQS` |
+| Source | **Source Zone** / **Source Address** | `data` / `customer-vpc` |
+| Destination | **Destination Zone** / **Destination Address** | `data` / `oqs-test-server` |
+| Service/URL Category | **Service** | `any` |
+| Options | **Action** | `No Decrypt` |
+| Options › Log Settings | ☑ **Log Successful SSL Handshake** · ☑ **Log Unsuccessful SSL Handshake** | |
+
+Click **OK**. Select the rule and use **Move › Move Top** so it is evaluated **before** `Outbound-PQC-Forward-Proxy`. Then **Commit**.
+
+🐧 **pqc-compromised-host**: attempt the "exfiltration" with experimental PQC only:
+
+```bash
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6017
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6043
+```
+
+**Expected output (baseline: not decrypted, no IPS signature yet):**
+
+```text
+Mode               : EXPERIMENTAL OPEN-SOURCE PQC ONLY (FrodoKEM / BIKE / HQC - no classical or ML-KEM fallback)
+Target             : https://test.openquantumsafe.org:6017 (test.openquantumsafe.org:6017)
+Result             : CONNECTED (Server accepted Experimental PQC handshake!)
+TLS Version        : TLS 1.3
+Negotiated Group   : frodo640aes (0xfe23)
+Experimental PQC   : true
+```
+
+⚠️ The attacker has an encrypted channel the firewall cannot read.
+
+### Task 4.2: Layer B, block experimental PQC on undecrypted traffic (IPS)
+
+🔥 **NGFW web UI**: go to **Objects › Security Profiles › Vulnerability Protection** and open `lab-vulnerability-protection` (already attached to the `data-allow` security rule).
+
+1. **Rules** tab: confirm the rule `all-severities` covers **Severity `any`**. The PQC signatures have `informational` severity, so a rule must include it.
+2. **Exceptions** tab: check **Show all signatures** at the bottom and search for **`quantum`**.
+3. For each of the 20 signatures (Threat IDs **93487–93506**: pure and hybrid `BIKE`, `FrodoKEM`, `HQC`, `Kyber`, `Dilithium`, `Falcon`, `SPHINCS+`), check **Enable** and set **Action** to **`reset-both`**. Use `alert` instead if you only want to hunt.
+4. Click **OK**, then **Commit**.
+
+🐧 **pqc-compromised-host**: repeat the attack:
+
+```bash
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6017
+```
+
+**Expected output:**
+
+```text
+Result             : BLOCKED BY TLS ALERT / DROPPED BY FIREWALL
+```
+
+🔥 **NGFW web UI**:
+* **Monitor › Logs › Threat** shows a vulnerability entry for the experimental PQC signature (ID in `93487`–`93506`), action `reset-both`, source `20.0.1.3`.
+* **Monitor › Logs › Decryption** shows the `No-Decrypt-OQS` handshake with the offered experimental groups, which gives you visibility even without decryption.
+
+### Task 4.3: Layer A, block experimental PQC with the decryption profile
+
+Now let the decryption profile enforce the policy instead.
+
+🔥 **NGFW web UI**: go to **Policies › Decryption**, select `No-Decrypt-OQS`, and click **Disable**. Then **Commit**. The OQS traffic now matches `Outbound-PQC-Forward-Proxy` (Service `any`, so ports `6002-6061` are included) and its profile `Outbound-PQC-Translation-Profile`, which has:
+
+* **PQC-Standard** ☑ and **PQC-Experimental** ☐ (`FrodoKEM`, `BIKE`, `HQC` not allowed)
+* **Block sessions with unsupported cipher suites** ☑
+
+🐧 **pqc-compromised-host**:
+
+```bash
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6017
+pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6043
+```
+
+**Expected output (blocked by the decryption profile):**
+
+```text
+Mode               : EXPERIMENTAL OPEN-SOURCE PQC ONLY (FrodoKEM / BIKE / HQC - no classical or ML-KEM fallback)
+Target             : https://test.openquantumsafe.org:6043 (test.openquantumsafe.org:6043)
+Result             : BLOCKED BY TLS ALERT / DROPPED BY FIREWALL
+```
+
+🔥 **NGFW web UI**: **Monitor › Logs › Decryption** for rule `Outbound-PQC-Forward-Proxy` shows:
+* **Decryption status:** `Failed` / `Blocked`
+* **Error:** `Client only supports Post-Quantum algorithms` / `Unsupported cipher`
+
+### Task 4.4: Side by side, sanctioned NIST PQC still works
+
+🐧 **pqc-compromised-host**: connect to the OQS **standard `ML-KEM`** port with the default (browser-like) mode:
+
+```bash
+pqc-check https://test.openquantumsafe.org:6006
+```
+
+**Expected output:**
+
+```text
+Result             : CONNECTED
+HTTP Status        : 200 OK
+TLS Version        : TLS 1.3
+Key Exchange Group : X25519MLKEM768 (0x11ec)
+PQC Active         : true
+```
+
+The session is decrypted and inspected (it appears in **Monitor › Logs › Decryption** as successful), and the server leg uses `ML-KEM`.
+
+### ✅ Checkpoint: Module 4
+
+| Test | Without enforcement (4.1) | IPS, no-decrypt (4.2) | Decryption profile (4.3) |
+| :--- | :------------------------ | :-------------------- | :----------------------- |
+| `--experimental-pqc-only :6017 / :6043` | **CONNECTED** (`frodo640aes`) | **BLOCKED** (threat log, `reset-both`) | **BLOCKED** (decryption log, unsupported cipher) |
+| Default mode `:6006` (`ML-KEM`) | — | — | **CONNECTED**, decrypted and inspected |
+
+> **What just happened?** Experimental PQC can't be decrypted by anyone except the two endpoints, so it is an ideal evasion channel. The NGFW refuses it either way: when decrypting, the profile allows only NIST `PQC-Standard` and drops clients that insist on experimental groups; when not decrypting, the IPS signatures recognize the experimental groups in the cleartext handshake and reset the session. Sanctioned `ML-KEM` stays fully usable and inspectable.
+
+<br>
+
+---
+
+## Module 5: Wrap-up
+
+| Use case | NGFW feature | Your evidence |
+| :------- | :----------- | :------------ |
+| 1. Outbound translation | SSL Forward Proxy + **PQC-Standard**, *PQ preferred server side* | Cloudflare `kex=X25519` → `kex=X25519MLKEM768`; decryption log client classical / server ML-KEM |
+| 2. Inbound translation | SSL Inbound Inspection + **PQC-Standard**, *PQ preferred client side* | Browser `X25519MLKEM768`; nginx log classical curve; `ssl_pqc_session_cnt` |
+| 3. Experimental PQC | **PQC-Experimental** disabled + *block unsupported cipher suites*; IPS signatures 93487–93506 | `--experimental-pqc-only` CONNECTED → BLOCKED; `ML-KEM` still CONNECTED |
+
+**Key takeaways**
+
+* PQC can be introduced **at the network layer today**, without touching legacy clients, servers or IoT devices.
+* The NGFW can be quantum-safe on one leg and classical on the other: translation in both directions.
+* Unsanctioned PQC is a real evasion technique; it is detected and blocked whether or not you decrypt.
+* With Google Cloud NSI, all of this is inserted transparently into a VPC, with no routing changes.
+
+When you are finished, clean up the environment: [Appendix E](#appendix-e-clean-up).
+
+<br>
+---
+
+## Appendix A: NGFW CLI quick reference
+
+⌨️ **NGFW CLI** (`ssh -i keys/panw_admin admin@<firewall-mgmt-ip>`):
+
+| Task | PAN-OS CLI command |
+| :--- | :----------------- |
+| Total PQC TLS sessions processed | `show counter global name ssl_pqc_session_cnt` |
+| View the SSL decryption exclusion cache | `show system setting ssl-decrypt exclude-cache` |
+| Clear a server from the exclusion cache | `clear ssl-decrypt exclude-cache server <IP:Port> application ssl` |
+| Reset the dataplane SSL session cache | `debug dataplane reset ssl-decrypt session-cache` |
+| Show the decryption certificates in use | `show system setting ssl-decrypt certificate` |
+| Inspect decryption logs | `show log decryption direction equal backward` |
+| Inspect threat logs (PQC signatures) | `show log threat direction equal backward` |
+| Monitor dataplane CPU utilization | `show running resource-monitor second last 60` |
+| Interfaces / loopbacks | `show interface logical` |
+| Routes (advanced routing) | `show advanced-routing route` |
+
+<br>
+
+## Appendix B: Architecture deep dive
+
 ### Producer (VM-Series project): `producer/`
 
 | Component | Description |
 | :-------- | :---------- |
 | Management / data VPCs | `mgmt` (firewall management, Cloud NAT) and `data` (GENEVE dataplane). |
 | Internal load balancer | UDP backend service with zonal affinity, plus **one forwarding rule per zone** at fixed IPs (`subnet_cidr_data` host `.11`, `.12`, ...). |
-| Managed instance group | VM-Series `vmseries-flex-bundle2-1223`, **min 1 / max 1** by default (the lab scripts work with any number of firewalls). |
-| `bootstrap.xml` (rendered by Terraform) | Loopbacks carrying the forwarding-rule IPs (they answer the LB health check), `ethernet1/1`, logical router and default route, zones, address objects, security rules, update schedule. |
-| Decryption CAs (`certs.tf`) | Generated with the `tls` provider: `decrypt-root-ca` → `ngfw-forward-trust` (intermediate) and `ngfw-forward-untrust`. They are **imported by `02-configure-ngfw.sh`, not by bootstrap** (see below). |
-| Intercept deployment group + deployments | One zonal deployment per forwarding rule, all grouped into a single global deployment group. |
+| Managed instance group | VM-Series `vmseries-flex-bundle2-1223`, **min 1 / max 1** by default. The lab scripts loop over every `pqc-panw-firewall-*` instance. |
+| `bootstrap.xml` (rendered by Terraform) | Loopbacks carrying the forwarding-rule IPs (they answer the LB health check), `ethernet1/1`, logical router and default route, zones, address objects, security rules, `lab-vulnerability-protection`, update schedule. |
+| Decryption CAs (`certs.tf`) | Generated with the `tls` provider: `decrypt-root-ca` → `ngfw-forward-trust` (intermediate) and `ngfw-forward-untrust`. |
+| Intercept deployment group + deployments | One zonal deployment per forwarding rule, grouped into a single global deployment group. |
+
+| Producer variable | Description | Default |
+| :---------------- | :---------- | :------ |
+| `image_name` | VM-Series image | `vmseries-flex-bundle2-1223` |
+| `min_firewalls` / `max_firewalls` | Instance group size | `1` / `1` |
+| `mgmt_public_ip` / `mgmt_allow_ips` | Firewall management access | `true` / `["0.0.0.0/0"]` |
+| `subnet_cidr_data` | Dataplane subnet. Forwarding rules and loopbacks use host `.11`, `.12`, ... | `10.0.1.0/28` |
+| `zonal_affinity_spillover` | LB zonal affinity mode | `ZONAL_AFFINITY_SPILL_CROSS_ZONE` |
+
+> [!CAUTION]
+> `mgmt_allow_ips = ["0.0.0.0/0"]` is acceptable for a short-lived lab; restrict it whenever possible. The Terraform state in Cloud Shell contains the lab CA private keys, so never reuse these CAs elsewhere.
 
 ### Consumer (customer project): `consumer/`
 
@@ -57,59 +813,26 @@ The consumer creates **no compute resources**. It looks up the existing `custome
 | Security profile / profile group | `CUSTOM_INTERCEPT` profile, used as the firewall-rule action. |
 | Network firewall policy | Priority 9: allow IAP SSH (not inspected). Priority 10: **ingress** `apply_security_profile_group`. Priority 11: **egress** `apply_security_profile_group`. |
 
-### Pre-created lab environment: `lab-setup/`
+### Why the certificates are imported by a script
 
-The lab platform runs this Terraform in the customer project when the lab starts:
+The loopback IPs are statically assigned, so they are rendered straight into `bootstrap.xml`. **Certificates with private keys cannot be.** PAN-OS encrypts a private key with its master key only when the key is imported through the API or web UI. A plain-text PEM key in `bootstrap.xml` makes every commit fail with `failed to load: can't get key`. `02-configure-ngfw.sh` therefore imports the Terraform-generated CAs over the XML API after the firewall is up, with the keys protected by a one-time passphrase in transit.
 
-| Resource | Details |
-| :------- | :------ |
-| `customer-vpc` | Subnet `20.0.1.0/24`, Cloud Router and Cloud NAT. Firewall policy enforcement order `BEFORE_CLASSIC_FIREWALL`, so NSI interception is evaluated first. |
-| `pqc-web-server` (`20.0.1.2`) | Debian 12 with a public IP. nginx with **classical TLS only** (X25519 / P-256 / P-384, no ML-KEM), an RSA-2048 server certificate, and `/tmp/ngfw-inbound-cert.p12` for the Use Case 2 import. |
-| `pqc-compromised-host` (`20.0.1.3`) | Debian 12 with no public IP. `pqc-check` is pre-downloaded from GitHub to `/usr/local/bin/pqc-check`. |
+### Traffic flow
 
-> [!IMPORTANT]
-> The VMs download `pqc-check` from `https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc/raw/main/hosts-scripts/pqc-check-v4-ips-linux-amd64`, so the repository must be **public** when the lab environment is created. If the download failed, run `sudo get-pqc-check` on the VM to try again.
+<img src="images/diagram_flow1.png" width="100%">
 
-### Why the certificates are added by a script
+1. A lab host opens a connection to the internet. The packet matches the **egress** rule (priority 11), whose action is the security profile group.
+2. The packet is GENEVE-encapsulated and sent to the intercept deployment in the host's zone (zonal affinity keeps it there while healthy firewalls exist).
+3. The internal load balancer hands it to a firewall. `ethernet1/1` decapsulates it, applies the decryption policy (PQC translation / experimental-PQC blocking) and the security policy, then returns the allowed packet through the tunnel.
 
-The loopback IPs are statically assigned, so they are rendered straight into `bootstrap.xml`. **Certificates with private keys cannot be.** PAN-OS encrypts a private key with its master key only when the key is imported through the API or web UI. A plain-text PEM key in `bootstrap.xml` makes every commit fail with `failed to load: can't get key`. So `02-configure-ngfw.sh` imports the Terraform-generated CAs over the XML API after the firewall is up, using a one-time passphrase.
+<img src="images/diagram_flow2.png" width="100%">
 
-<br>
-
-## Lab flow
-
-| Step | Who | Command | Result |
-| ---- | --- | ------- | ------ |
-| 0 | Lab platform | `terraform apply` in `lab-setup/` (customer project) | `customer-vpc`, `pqc-web-server`, `pqc-compromised-host` |
-| 1 | Student | `./deploy.sh --producer-project <PRODUCER_PROJECT_ID>` | Producer (firewall) and then consumer (NSI interception) |
-| 2 | Student | `./01-verify-lab.sh --wait` | Checks that the firewall is up and the GCP resources are healthy |
-| 3 | Student | `./02-configure-ngfw.sh` | Imports the decryption certificates, configures SSL Forward Proxy, commits, installs the latest content |
-| 4 | Student | `./03-trust-ca.sh` | Both Debian VMs trust the decryption root CA |
-| 5 | Student | [PANW-PQC-Lab-Guide.md](PANW-PQC-Lab-Guide.md) | The three PQC use cases |
+4. The packet leaves the VPC through Cloud NAT (or the host's public IP). Return traffic, and inbound connections to the web server's public IP (**ingress** rule, priority 10), take the same path.
 
 <br>
+## Appendix C: Lab platform, pre-creating the environment
 
-## Requirements
-
-1. Two Google Cloud projects:
-   * the **producer** project for the VM-Series firewall(s);
-   * the **consumer** (customer) project, already prepared by `lab-setup/`.
-2. [Cloud Shell](https://shell.cloud.google.com). It has `terraform`, `gcloud`, `openssl`, `python3` and `curl`.
-3. IAM roles for the student:
-
-   | Scope | Roles |
-   | :---- | :---- |
-   | Producer project | `roles/compute.admin`, `roles/iam.serviceAccountAdmin`, `roles/iam.serviceAccountUser`, `roles/resourcemanager.projectIamAdmin`, `roles/storage.admin`, `roles/monitoring.editor`, `roles/networksecurity.interceptDeploymentAdmin`, `roles/serviceusage.serviceUsageAdmin` |
-   | Consumer project | `roles/compute.networkAdmin`, `roles/compute.securityAdmin`, `roles/networksecurity.interceptEndpointAdmin`, `roles/networksecurity.securityProfileAdmin`, `roles/iap.tunnelResourceAccessor`, `roles/compute.instanceAdmin.v1` (for SSH / `03-trust-ca.sh`) |
-   | Producer project, for the consumer identity | `roles/networksecurity.interceptDeploymentExternalUser`, which lets the consumer use the producer deployment group. `deploy.sh` grants it automatically when it can. |
-
-4. The firewall image `vmseries-flex-bundle2-1223` (PAYG bundle 2 with Threat Prevention). The PQC features need **PAN-OS 12.1.2 or later** and Applications & Threats content **8692 or later**. `02-configure-ngfw.sh` installs the latest content.
-
-<br>
-
-## Step 0: Pre-create the lab environment (lab platform)
-
-Upload the `lab-setup/` folder to the lab platform and apply it in the student's customer project:
+The lab platform applies `lab-setup/` in the student's customer project when the lab starts. Upload **both** `lab-setup/` and `hosts-scripts/`, keeping the same layout, because the startup scripts are read from `../hosts-scripts/`.
 
 ```bash
 cd lab-setup
@@ -118,170 +841,68 @@ terraform init
 terraform apply
 ```
 
+| Resource | Details |
+| :------- | :------ |
+| `customer-vpc` | Subnet `20.0.1.0/24`, Cloud Router and Cloud NAT. Firewall policy enforcement order `BEFORE_CLASSIC_FIREWALL`, so NSI interception is evaluated before the classic VPC rules. |
+| `pqc-web-server` (`20.0.1.2`) | Debian 12, public IP. Startup script `hosts-scripts/web-server-startup.sh`: nginx with classical TLS only, self-signed certificate, `/tmp/ngfw-inbound-cert.p12`. |
+| `pqc-compromised-host` (`20.0.1.3`) | Debian 12, no public IP. Startup script `hosts-scripts/compromised-host-startup.sh`: downloads `pqc-check`, installs `get-pqc-check`. |
+| Classic VPC rules | IAP SSH (`35.235.240.0/20`), TCP 80/443 to the web server, intra-VPC. |
+
 | Variable | Description | Default |
 | :------- | :---------- | :------ |
 | `project_id` | Customer (consumer) project | — |
 | `region` | Region of the VPC. The producer must use the **same** region (NSI deployments are zonal). | `us-west1` |
 | `zone` | Zone of the two VMs | `<region>-a` |
-| `subnet_cidr` / `web_server_ip` / `compromised_host_ip` | Addressing used by the lab guide | `20.0.1.0/24` / `20.0.1.2` / `20.0.1.3` |
+| `subnet_cidr` / `web_server_ip` / `compromised_host_ip` | Addressing used by this guide | `20.0.1.0/24` / `20.0.1.2` / `20.0.1.3` |
 | `web_allow_ips` | Sources allowed to reach the web server on 80/443 | `["0.0.0.0/0"]` |
 | `pqc_check_url` | Download URL of `pqc-check` | GitHub raw URL of this repository |
 
-> [!NOTE]
-> `lab-setup/` reads the startup scripts from `../hosts-scripts/`. Upload both folders, keeping the same layout.
+> [!IMPORTANT]
+> The VMs download `pqc-check` from `https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc/raw/main/hosts-scripts/pqc-check-v4-ips-linux-amd64`, so the repository must be **public** when the environment is created. If the download failed, students run `sudo get-pqc-check` on the VM.
 
 <br>
 
-## Step 1: Deploy the producer and consumer
-
-1. Open [Cloud Shell](https://shell.cloud.google.com), make the customer project the current project, and clone the repository:
-
-    ```bash
-    gcloud config set project <CUSTOMER_PROJECT_ID>
-    git clone https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc.git
-    cd google-cloud-nsi-pqc
-    ```
-
-2. Run the deployment script and give it the producer (firewall) project:
-
-    ```bash
-    ./deploy.sh --producer-project <PRODUCER_PROJECT_ID>
-    ```
-
-    The script:
-    * checks the tools, the login, that `customer-vpc` exists, and the region (read from the VPC subnet);
-    * creates `keys/admin_password` (firewall admin password) and `keys/panw_admin` (SSH key). Only the password **hash** is passed to Terraform;
-    * enables the required APIs and grants the consumer identity `interceptDeploymentExternalUser` on the producer project;
-    * writes `producer/terraform.tfvars` and `consumer/terraform.tfvars`;
-    * runs `terraform apply` in **`producer/`** first, reads `DEPLOYMENT_GROUP` from its output, then runs `terraform apply` in **`consumer/`**.
-
-    Answer `yes` to each apply (or add `--yes`). Other options: `--consumer-project`, `--region`, `--prefix` (default `pqc`), `--plan`.
-
-    | Producer variable | Description | Default |
-    | :---------------- | :---------- | :------ |
-    | `image_name` | VM-Series image | `vmseries-flex-bundle2-1223` |
-    | `min_firewalls` / `max_firewalls` | Instance group size | `1` / `1` |
-    | `mgmt_public_ip` / `mgmt_allow_ips` | Firewall management access | `true` / `["0.0.0.0/0"]` |
-    | `subnet_cidr_data` | Dataplane subnet. Forwarding rules and loopbacks use host `.11`, `.12`, ... | `10.0.1.0/28` |
-    | `zonal_affinity_spillover` | LB zonal affinity mode | `ZONAL_AFFINITY_SPILL_CROSS_ZONE` |
-
-> [!CAUTION]
-> For a lab, `mgmt_allow_ips = ["0.0.0.0/0"]` is acceptable. Restrict it (for example to your office egress IP) whenever possible. The Terraform state in Cloud Shell contains the lab CA private keys, so never reuse these CAs elsewhere.
-
-<br>
-
-## Step 2: Check that the firewall is up
-
-The firewall needs 10–15 minutes to boot and load `bootstrap.xml`. Run:
-
-```bash
-./01-verify-lab.sh --wait
-```
-
-| Section | Checks |
-| :------ | :----- |
-| 1. Firewall instances | Every `pqc-panw-firewall-*` instance is `RUNNING` |
-| 2. Forwarding rules / bootstrap | Forwarding-rule IPs = loopbacks rendered into `bootstrap.xml`; the file is in the bucket, is well-formed, and contains no private keys |
-| 3. NSI producer | Intercept deployment group and per-zone deployments are `ACTIVE` |
-| 4. NSI consumer | `customer-vpc`, endpoint group and association are `ACTIVE`, the firewall policy is associated, enforcement order is correct, both lab VMs are `RUNNING` |
-| 5. LB health | All health checks (forwarding rules × firewalls) are `HEALTHY` |
-| 6. Firewall (XML API) | For **each** firewall: login, chassis ready, PAN-OS ≥ 12.1.2, last commit OK, licences, content version, decryption certificates |
-
-When everything passes, the script tells you to continue with step 3. Use `--firewall <name|ip>` to check a single firewall.
-
-<br>
-
-## Step 3: Configure the firewall(s)
-
-```bash
-./02-configure-ngfw.sh
-```
-
-For **every** firewall in the instance group, the script:
-
-1. checks the XML API, chassis, last commit, and that the loopbacks from `bootstrap.xml` are present;
-2. imports the Terraform certificates (`terraform output decryption_bundle`), with keys sent under a one-time passphrase and stored encrypted by PAN-OS:
-
-   | Certificate | Key | Used as |
-   | :---------- | :-- | :------ |
-   | `decrypt-root-ca` | — | Trusted Root CA |
-   | `ngfw-forward-trust` | ✔ | **Forward Trust Certificate** (SSL Forward Proxy) |
-   | `ngfw-forward-untrust` | ✔ | **Forward Untrust Certificate** |
-
-3. commits;
-4. installs the latest Applications & Threats content (PQC signatures 93487–93506) and antivirus. Skip this with `--no-content`.
-
-The script is safe to re-run. It deliberately does **not** create decryption profiles, decryption rules, or PQC signature exceptions; you build those in the lab guide.
-
-<br>
-
-## Step 4: Make the lab VMs trust the decryption CA
-
-```bash
-./03-trust-ca.sh
-```
-
-The script connects to `pqc-web-server` and `pqc-compromised-host` over IAP SSH, installs the root CA into the Debian trust store (`update-ca-certificates`), and checks the result. It also copies `/tmp/ngfw-inbound-cert.p12` from the web server to `keys/ngfw-inbound-cert.p12`; you need it for the Use Case 2 import (`cloudshell download keys/ngfw-inbound-cert.p12`, passphrase `Pal0Alt0Lab!`). It finishes by printing the firewall web UI URL and the web server's public IP.
-
-**The lab environment is now ready.** Continue with **[PANW-PQC-Lab-Guide.md](PANW-PQC-Lab-Guide.md)**.
-
-<br>
-## Traffic flow
-
-The consumer network firewall policy sends every packet that matches priority 10 (ingress) or 11 (egress) through the endpoint group association to the producer.
-
-<img src="images/diagram_flow1.png" width="100%">
-
-1. A lab VM (for example `pqc-compromised-host`) opens a connection to the internet. The packet matches the **egress** rule (priority 11) whose action is the security profile group.
-2. The packet is GENEVE-encapsulated and sent to the intercept deployment in the VM's zone (zonal affinity keeps it there while healthy firewalls exist).
-3. The internal load balancer hands it to a firewall. `ethernet1/1` decapsulates GENEVE and applies the decryption policy (PQC cipher translation / experimental-PQC blocking) and security policy, then sends the allowed packet back through the tunnel.
-
-<img src="images/diagram_flow2.png" width="100%">
-
-4. The packet leaves the customer VPC through Cloud NAT. Return traffic, and inbound traffic to the web server's public IP (Use Case 2, **ingress** rule priority 10), take the same path.
-
-> [!NOTE]
-> With NSI there is no public IP on the firewall itself. For Use Case 2, browse to the **public IP of `pqc-web-server`**. NSI intercepts the connection transparently, and the firewall terminates the PQC TLS session (no DNAT needed).
-
-<br>
-
-## Repository layout
-
-```text
-lab-setup/                 Terraform run by the lab platform (customer VPC + 2 Debian VMs)
-hosts-scripts/             VM startup scripts + the pqc-check binary
-producer/                  VM-Series, ILB, NSI deployment group, bootstrap.xml.tpl, decryption CAs
-consumer/                  NSI endpoint group / association / profile / firewall policy (no compute)
-lib/                       shared helpers of the lab scripts (gcloud, PAN-OS XML API, XML parsing)
-deploy.sh                  step 1  - producer then consumer
-01-verify-lab.sh           step 2  - firewall up? GCP resources healthy? (read-only)
-02-configure-ngfw.sh       step 3  - certificates / SSL Forward Proxy / content (XML API)
-03-trust-ca.sh             step 4  - lab VMs trust the decryption root CA
-destroy.sh                 teardown (consumer, then producer)
-PANW-PQC-Lab-Guide.md      the three PQC use cases
-```
-
-<br>
-
-## Troubleshooting
+## Appendix D: Troubleshooting
 
 | Symptom | Fix |
 | :------ | :-- |
-| `deploy.sh`: *Customer VPC 'customer-vpc' not found* | The lab environment (`lab-setup/`) is missing, or the wrong project is selected: `gcloud config set project <CUSTOMER_PROJECT_ID>`. |
-| Consumer apply: permission denied on the deployment group | Grant `roles/networksecurity.interceptDeploymentExternalUser` on the producer project to the consumer identity, then re-run `./deploy.sh`. |
-| `01-verify-lab.sh`: health checks not `HEALTHY` | The firewall is still booting; run `./01-verify-lab.sh --wait`. If it stays unhealthy, compare the loopbacks with the forwarding rules (section 2). |
+| `deploy.sh`: *Customer VPC 'customer-vpc' not found* | The lab environment is missing or the wrong project is selected: `gcloud config set project <CUSTOMER_PROJECT_ID>`. |
+| Consumer apply: permission denied on the deployment group | Grant `roles/networksecurity.interceptDeploymentExternalUser` on the producer project to your identity, then re-run `./deploy.sh`. |
+| `01-verify-lab.sh`: health checks not `HEALTHY` | The firewall is still booting; run `./01-verify-lab.sh --wait`. If it stays unhealthy, compare the loopbacks with the forwarding rules (section 2 of the script output). |
 | `02-configure-ngfw.sh`: content check fails | The firewall management interface needs DNS and internet access (Cloud NAT on the mgmt VPC). Re-run the script a few minutes later. |
 | `pqc-check: command not found` | The repository was private when the VM booted. Make it public, then on the VM run `sudo get-pqc-check`. |
-| `curl` on a VM: *certificate verify failed* after enabling decryption | Run `./03-trust-ca.sh` again, or check that the decryption rule uses Forward Trust `ngfw-forward-trust`. |
+| `curl`: *certificate verify failed* after enabling decryption | Re-run `./03-trust-ca.sh`, and check that the decryption rule uses Forward Trust `ngfw-forward-trust`. |
+| Module 2: still `kex=X25519` | Check that the rule matched (**Monitor › Logs › Decryption**), that the profile has **PQC-Standard** and **PQ preferred for server side**, and that you committed. |
+| Module 3: browser still classical / connection reset | Clear the exclusion cache (Task 3.4 tip); check that the certificate `Lab-Inbound-Nginx-Cert` includes its key. |
+| Module 4: baseline already blocked | `No-Decrypt-OQS` must be **above** `Outbound-PQC-Forward-Proxy`, and the PQC signature exceptions must not be enabled yet. |
 | `03-trust-ca.sh`: SSH fails | The VM must be `RUNNING`, the IAP rule (`35.235.240.0/20`, TCP 22) must exist, and you need `roles/iap.tunnelResourceAccessor`. |
 
 <br>
 
-## Deletion
+## Appendix E: Clean up
+
+🖥️ **Cloud Shell**:
 
 ```bash
-./03-trust-ca.sh --remove      # optional, when the lab VMs are reused
+./03-trust-ca.sh --remove      # optional, when the lab hosts are reused
 ./destroy.sh                   # consumer first, then producer
 ```
 
-`destroy.sh` removes only what `deploy.sh` created. The `lab-setup/` resources (`customer-vpc` and the two VMs) belong to the lab platform; remove them with `terraform destroy` in `lab-setup/`.
+`destroy.sh` removes only what `deploy.sh` created. The `lab-setup/` resources (`customer-vpc` and the two hosts) belong to the lab platform; remove them with `terraform destroy` in `lab-setup/`.
+
+<br>
+
+## Appendix F: Repository layout
+
+```text
+lab-setup/                 Terraform run by the lab platform (customer VPC + 2 Debian hosts)
+hosts-scripts/             host startup scripts + the pqc-check binary
+producer/                  VM-Series, ILB, NSI deployment group, bootstrap.xml.tpl, decryption CAs
+consumer/                  NSI endpoint group / association / profile / firewall policy (no compute)
+lib/                       shared helpers of the lab scripts (gcloud, PAN-OS XML API, XML parsing)
+deploy.sh                  Task 1.2 - producer then consumer
+01-verify-lab.sh           Task 1.3 - firewall up? GCP resources healthy? (read-only)
+02-configure-ngfw.sh       Task 1.4 - certificates / SSL Forward Proxy / content (XML API)
+03-trust-ca.sh             Task 1.5 - lab hosts trust the decryption root CA
+destroy.sh                 Appendix E - teardown (consumer, then producer)
+```
