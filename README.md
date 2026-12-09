@@ -816,9 +816,18 @@ The loopback IPs are statically assigned, so they are rendered straight into `bo
 4. The packet leaves the VPC through Cloud NAT (or the host's public IP). Return traffic, and inbound connections to the web server's public IP (**ingress** rule, priority 10), take the same path.
 
 <br>
+
 ## Appendix C: Lab platform, pre-creating the environment
 
-The lab platform applies the customer environment in the student's customer project when the lab starts. It is **one self-contained Terraform file in JSON syntax**: **`lab-setup/main.tf.json`**. Upload only that file. The VM startup scripts are not uploaded: each VM downloads its script from this GitHub repository at boot (metadata `startup-script-url`).
+The lab platform applies the customer environment in the student's customer project when the lab starts. It is a **single self-contained Terraform file**, provided in two equivalent formats. **Upload only one of them:**
+
+| File | Format | Use it for |
+| :--- | :----- | :--------- |
+| **`lab-setup/json/main.tf.json`** | Terraform JSON syntax | Lab platforms that accept Terraform in JSON format only |
+| **`lab-setup/hcl/main.tf`** | Terraform HCL syntax | HCL-based tools, or manual runs |
+| **`lab-setup/yaml/main.tf.yaml`** | YAML form of the Terraform JSON | Platforms that accept YAML and convert it to Terraform JSON |
+
+All three files declare the same resources, variables and outputs; keep them in sync when you change one. Terraform itself reads only `.tf` and `.tf.json`. The YAML file is a 1:1 representation of `main.tf.json` (every expression is a quoted string), so a YAML-to-JSON conversion gives back a valid `main.tf.json`. Don't put both files in one folder: Terraform loads every `*.tf` and `*.tf.json` file in a directory and would declare every resource twice. The VM startup scripts are not uploaded: each VM downloads its script from this GitHub repository at boot (metadata `startup-script-url`).
 
 The only required input is `project_id`; pass `region` / `zone` if needed. As a JSON variables file (for example `terraform.tfvars.json`):
 
@@ -826,10 +835,10 @@ The only required input is `project_id`; pass `region` / `zone` if needed. As a 
 { "project_id": "<CUSTOMER_PROJECT_ID>", "region": "us-west1" }
 ```
 
-Manual run, for testing:
+Manual run, for testing (either folder):
 
 ```bash
-cd lab-setup
+cd lab-setup/hcl          # or: cd lab-setup/json
 terraform init
 terraform apply -var project_id=<CUSTOMER_PROJECT_ID> -var region=us-west1
 ```
@@ -885,14 +894,16 @@ terraform apply -var project_id=<CUSTOMER_PROJECT_ID> -var region=us-west1
 ./destroy.sh                   # consumer first, then producer
 ```
 
-`destroy.sh` removes only what `deploy.sh` created. The `lab-setup/` resources (`customer-vpc` and the two hosts) belong to the lab platform; remove them with `terraform destroy` in `lab-setup/`.
+`destroy.sh` removes only what `deploy.sh` created. The `lab-setup/` resources (`customer-vpc` and the two hosts) belong to the lab platform; remove them with `terraform destroy` in the folder you applied from (`lab-setup/json/` or `lab-setup/hcl/`).
 
 <br>
 
 ## Appendix F: Repository layout
 
 ```text
-lab-setup/main.tf.json     single-file Terraform (JSON) run by the lab platform (customer VPC + 2 Debian hosts)
+lab-setup/json/main.tf.json  single-file Terraform, JSON syntax  } lab platform: customer VPC + 2 Debian hosts
+lab-setup/hcl/main.tf        single-file Terraform, HCL syntax   } (same configuration - use one of them)
+lab-setup/yaml/main.tf.yaml  same configuration as YAML           } (converts 1:1 to main.tf.json)
 hosts-scripts/             host startup scripts + the pqc-check binary (downloaded by the VMs from GitHub)
 producer/                  VM-Series, ILB, NSI deployment group, bootstrap.xml.tpl, decryption CAs
 consumer/                  NSI endpoint group / association / profile / firewall policy (no compute)

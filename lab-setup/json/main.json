@@ -7,10 +7,11 @@
     "  Host 2  pqc-compromised-host  20.0.1.3  compromised host, pqc-check pre-downloaded",
     "The VM startup scripts are downloaded from GitHub (metadata startup-script-url), so this",
     "file is self-contained. The repository must be PUBLIC when the VMs are created.",
-    "Students later attach this VPC to the VM-Series with NSI (../consumer). The firewall policy",
+    "Students later attach this VPC to the VM-Series with NSI (../../consumer). The firewall policy",
     "enforcement order is BEFORE_CLASSIC_FIREWALL, so the NSI intercept rules are evaluated",
     "before the classic VPC firewall rules below.",
-    "Required input: project_id. Optional: region, zone and the other variables below."
+    "Required input: project_id. Optional: region, zone and the other variables below.",
+    "KEEP IN SYNC with ../hcl/main.tf (same configuration in HCL syntax)."
   ],
   "terraform": {
     "required_version": "> 1.5, < 2.0",
