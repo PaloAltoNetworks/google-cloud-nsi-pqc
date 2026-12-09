@@ -1,8 +1,0 @@
-# Lab platform: pre-create the customer environment in the student's customer project.
-project_id = ""            # customer (consumer) project ID
-region     = "us-west1"    # the producer must use the same region
-
-# Optional
-# zone          = "us-west1-a"
-# web_allow_ips = ["0.0.0.0/0"]
-# pqc_check_url = "https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc/raw/main/hosts-scripts/pqc-check-v4-ips-linux-amd64"

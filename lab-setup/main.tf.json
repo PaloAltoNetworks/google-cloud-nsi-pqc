@@ -1,0 +1,321 @@
+{
+  "//": [
+    "PQC lab - pre-created customer environment (run by the lab platform at lab start).",
+    "Single-file Terraform configuration in JSON syntax (lab platform requirement).",
+    "  customer-vpc (20.0.1.0/24) + Cloud Router / Cloud NAT",
+    "  Host 1  pqc-web-server        20.0.1.2  legacy nginx (classical TLS only), public IP",
+    "  Host 2  pqc-compromised-host  20.0.1.3  compromised host, pqc-check pre-downloaded",
+    "The VM startup scripts are downloaded from GitHub (metadata startup-script-url), so this",
+    "file is self-contained. The repository must be PUBLIC when the VMs are created.",
+    "Students later attach this VPC to the VM-Series with NSI (../consumer). The firewall policy",
+    "enforcement order is BEFORE_CLASSIC_FIREWALL, so the NSI intercept rules are evaluated",
+    "before the classic VPC firewall rules below.",
+    "Required input: project_id. Optional: region, zone and the other variables below."
+  ],
+  "terraform": {
+    "required_version": "> 1.5, < 2.0",
+    "required_providers": {
+      "google": {
+        "source": "hashicorp/google",
+        "version": ">= 6.18, < 8.0"
+      }
+    }
+  },
+  "provider": {
+    "google": {
+      "project": "${var.project_id}",
+      "region": "${var.region}",
+      "default_labels": {
+        "panw": "true",
+        "lab": "pqc"
+      }
+    }
+  },
+  "variable": {
+    "project_id": {
+      "description": "Customer (consumer) project ID provided by the lab platform.",
+      "type": "string"
+    },
+    "region": {
+      "description": "Region of the customer VPC. The producer (VM-Series) must be deployed to the same region.",
+      "type": "string",
+      "default": "us-west1"
+    },
+    "zone": {
+      "description": "Zone of the two lab VMs (default: <region>-a).",
+      "type": "string",
+      "default": ""
+    },
+    "vpc_name": {
+      "description": "Name of the customer VPC (the consumer plan looks it up by this name).",
+      "type": "string",
+      "default": "customer-vpc"
+    },
+    "subnet_cidr": {
+      "description": "Customer VPC subnet.",
+      "type": "string",
+      "default": "20.0.1.0/24"
+    },
+    "web_server_ip": {
+      "description": "Static internal IP of Host 1 (legacy nginx web server).",
+      "type": "string",
+      "default": "20.0.1.2"
+    },
+    "compromised_host_ip": {
+      "description": "Static internal IP of Host 2 (compromised host).",
+      "type": "string",
+      "default": "20.0.1.3"
+    },
+    "web_allow_ips": {
+      "description": "Source ranges allowed to reach the web server on TCP 80/443 (Use Case 2 test clients).",
+      "type": "list(string)",
+      "default": [
+        "0.0.0.0/0"
+      ]
+    },
+    "machine_type": {
+      "description": "Machine type of the lab VMs.",
+      "type": "string",
+      "default": "e2-small"
+    },
+    "image": {
+      "description": "Boot image of the lab VMs (Debian 12 ships OpenSSL 3.0.x - no native PQC).",
+      "type": "string",
+      "default": "debian-cloud/debian-12"
+    },
+    "pqc_check_url": {
+      "description": "Download URL of the pqc-check tool (must be publicly reachable when the VMs boot).",
+      "type": "string",
+      "default": "https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/pqc-check-v4-ips-linux-amd64"
+    },
+    "web_server_startup_script_url": {
+      "description": "Startup script of Host 1, fetched by the guest agent at every boot (metadata startup-script-url).",
+      "type": "string",
+      "default": "https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/web-server-startup.sh"
+    },
+    "compromised_host_startup_script_url": {
+      "description": "Startup script of Host 2, fetched by the guest agent at every boot (metadata startup-script-url).",
+      "type": "string",
+      "default": "https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/compromised-host-startup.sh"
+    }
+  },
+  "locals": {
+    "zone": "${var.zone != \"\" ? var.zone : format(\"%s-a\", var.region)}"
+  },
+  "resource": {
+    "google_project_service": {
+      "compute": {
+        "project": "${var.project_id}",
+        "service": "compute.googleapis.com",
+        "disable_on_destroy": false
+      }
+    },
+    "google_compute_network": {
+      "customer": {
+        "name": "${var.vpc_name}",
+        "auto_create_subnetworks": false,
+        "network_firewall_policy_enforcement_order": "BEFORE_CLASSIC_FIREWALL",
+        "depends_on": [
+          "google_project_service.compute"
+        ]
+      }
+    },
+    "google_compute_subnetwork": {
+      "customer": {
+        "name": "${var.vpc_name}-${var.region}",
+        "ip_cidr_range": "${var.subnet_cidr}",
+        "region": "${var.region}",
+        "network": "${google_compute_network.customer.id}",
+        "private_ip_google_access": true
+      }
+    },
+    "google_compute_router": {
+      "customer": {
+        "name": "${var.vpc_name}-router",
+        "region": "${var.region}",
+        "network": "${google_compute_network.customer.id}"
+      }
+    },
+    "google_compute_router_nat": {
+      "customer": {
+        "name": "${var.vpc_name}-nat",
+        "router": "${google_compute_router.customer.name}",
+        "region": "${var.region}",
+        "nat_ip_allocate_option": "AUTO_ONLY",
+        "source_subnetwork_ip_ranges_to_nat": "ALL_SUBNETWORKS_ALL_IP_RANGES"
+      }
+    },
+    "google_compute_firewall": {
+      "iap_ssh": {
+        "//": "SSH through Identity-Aware Proxy (gcloud compute ssh --tunnel-through-iap).",
+        "name": "${var.vpc_name}-allow-iap-ssh",
+        "network": "${google_compute_network.customer.name}",
+        "source_ranges": [
+          "35.235.240.0/20"
+        ],
+        "allow": [
+          {
+            "protocol": "tcp",
+            "ports": [
+              "22"
+            ]
+          }
+        ]
+      },
+      "web": {
+        "//": "Inbound HTTP/HTTPS to the legacy web server (Use Case 2). Intercepted by NSI once the consumer firewall policy exists (evaluated first).",
+        "name": "${var.vpc_name}-allow-web",
+        "network": "${google_compute_network.customer.name}",
+        "source_ranges": "${var.web_allow_ips}",
+        "allow": [
+          {
+            "protocol": "tcp",
+            "ports": [
+              "80",
+              "443"
+            ]
+          }
+        ],
+        "target_tags": [
+          "pqc-web-server"
+        ]
+      },
+      "internal": {
+        "//": "Intra-VPC traffic.",
+        "name": "${var.vpc_name}-allow-internal",
+        "network": "${google_compute_network.customer.name}",
+        "source_ranges": [
+          "${var.subnet_cidr}"
+        ],
+        "allow": [
+          {
+            "protocol": "all"
+          }
+        ]
+      }
+    },
+    "google_compute_instance": {
+      "web": {
+        "//": "Host 1 - legacy Debian web server (nginx, classical TLS only). Public IP: external browsers reach it through NSI (Use Case 2).",
+        "name": "pqc-web-server",
+        "machine_type": "${var.machine_type}",
+        "zone": "${local.zone}",
+        "tags": [
+          "pqc-web-server"
+        ],
+        "allow_stopping_for_update": true,
+        "boot_disk": [
+          {
+            "initialize_params": [
+              {
+                "image": "${var.image}"
+              }
+            ]
+          }
+        ],
+        "network_interface": [
+          {
+            "subnetwork": "${google_compute_subnetwork.customer.id}",
+            "network_ip": "${var.web_server_ip}",
+            "access_config": [
+              {}
+            ]
+          }
+        ],
+        "metadata": {
+          "enable-oslogin": "TRUE",
+          "pqc-check-url": "${var.pqc_check_url}",
+          "startup-script-url": "${var.web_server_startup_script_url}"
+        },
+        "service_account": [
+          {
+            "scopes": [
+              "https://www.googleapis.com/auth/cloud-platform"
+            ]
+          }
+        ],
+        "shielded_instance_config": [
+          {
+            "enable_secure_boot": true
+          }
+        ],
+        "depends_on": [
+          "google_compute_router_nat.customer"
+        ]
+      },
+      "compromised": {
+        "//": "Host 2 - compromised Debian host (pqc-check pre-downloaded). No public IP: egress through Cloud NAT (intercepted by NSI).",
+        "name": "pqc-compromised-host",
+        "machine_type": "${var.machine_type}",
+        "zone": "${local.zone}",
+        "tags": [
+          "pqc-compromised-host"
+        ],
+        "allow_stopping_for_update": true,
+        "boot_disk": [
+          {
+            "initialize_params": [
+              {
+                "image": "${var.image}"
+              }
+            ]
+          }
+        ],
+        "network_interface": [
+          {
+            "subnetwork": "${google_compute_subnetwork.customer.id}",
+            "network_ip": "${var.compromised_host_ip}"
+          }
+        ],
+        "metadata": {
+          "enable-oslogin": "TRUE",
+          "pqc-check-url": "${var.pqc_check_url}",
+          "startup-script-url": "${var.compromised_host_startup_script_url}"
+        },
+        "service_account": [
+          {
+            "scopes": [
+              "https://www.googleapis.com/auth/cloud-platform"
+            ]
+          }
+        ],
+        "shielded_instance_config": [
+          {
+            "enable_secure_boot": true
+          }
+        ],
+        "depends_on": [
+          "google_compute_router_nat.customer"
+        ]
+      }
+    }
+  },
+  "output": {
+    "customer_project": {
+      "value": "${var.project_id}"
+    },
+    "customer_vpc": {
+      "value": "${google_compute_network.customer.name}"
+    },
+    "region": {
+      "value": "${var.region}"
+    },
+    "web_server": {
+      "description": "Host 1 - legacy nginx web server.",
+      "value": {
+        "name": "${google_compute_instance.web.name}",
+        "zone": "${google_compute_instance.web.zone}",
+        "internal_ip": "${google_compute_instance.web.network_interface[0].network_ip}",
+        "public_ip": "${google_compute_instance.web.network_interface[0].access_config[0].nat_ip}"
+      }
+    },
+    "compromised_host": {
+      "description": "Host 2 - compromised host.",
+      "value": {
+        "name": "${google_compute_instance.compromised.name}",
+        "zone": "${google_compute_instance.compromised.zone}",
+        "internal_ip": "${google_compute_instance.compromised.network_interface[0].network_ip}"
+      }
+    }
+  }
+}

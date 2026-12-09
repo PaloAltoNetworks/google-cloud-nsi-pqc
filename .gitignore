@@ -14,4 +14,8 @@ terraform.tfvars
 # Firewall admin password, SSH key, exported certificates (deploy.sh / 03-trust-ca.sh)
 keys/
 # BYOL authcodes
-producer/bootstrap_files/authcodes__pycache__/
+producer/bootstrap_files/authcodes
+# Python bytecode (lib/xmlhelper.py)
+__pycache__/
+# Real JSON variable files (the lab platform passes its own)
+*.tfvars.json

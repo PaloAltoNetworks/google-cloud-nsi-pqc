@@ -28,6 +28,8 @@ Migrating legacy applications, operating systems and IoT devices to PQC takes ye
 
 ### Lab at a glance
 
+<img src="images/gcp-nsi-geneve-pqc-topology.jpg" width="100%">
+
 | Module | Content | Time |
 | ------ | ------- | ---- |
 | [Module 1](#module-1-build-the-lab-environment) | Deploy the firewall and NSI, configure certificates, trust the CA, tour the lab | ~30 min (mostly waiting) |
@@ -63,22 +65,6 @@ NSI uses a *producer/consumer* model. The **producer** project runs the VM-Serie
 
 <img src="images/diagram.png" width="100%">
 
-```text
-External Internet                    Security Inspection               Customer VPC (consumer project)
-                                  (producer project, NSI)
-+----------------------------+
-| External modern browser    | TLS 1.3 + X25519MLKEM768             +-----------------------------------------+
-| (Chrome / Edge / pqc-check)| --------------------------+          | Host 1: pqc-web-server   (20.0.1.2)     |
-+----------------------------+                           v          |  - nginx, classical TLS only  [UC 2]    |
-+----------------------------+  upgraded ML-KEM  +-------------+    |  - legacy curl / OpenSSL 3.0  [UC 1]    |
-| Cloudflare / OQS (:443)    | <---------------- |  VM-Series  | <==>+-----------------------------------------+
-+----------------------------+                   | ethernet1/1 |GENEVE
-+----------------------------+  BLOCKED (X)      | (UDP 6081)  | <==>+-----------------------------------------+
-| OQS "C2" (:6017 / :6043)   | <---X------------ +-------------+    | Host 2: pqc-compromised-host (20.0.1.3) |
-+----------------------------+                                      |  - pqc-check --experimental-pqc-only    |
-                                                                    |    (FrodoKEM / BIKE / HQC)     [UC 3]   |
-                                                                    +-----------------------------------------+
-```
 
 | Component | Where | Role in the lab |
 | :-------- | :---- | :-------------- |
@@ -832,20 +818,27 @@ The loopback IPs are statically assigned, so they are rendered straight into `bo
 <br>
 ## Appendix C: Lab platform, pre-creating the environment
 
-The lab platform applies `lab-setup/` in the student's customer project when the lab starts. Upload **both** `lab-setup/` and `hosts-scripts/`, keeping the same layout, because the startup scripts are read from `../hosts-scripts/`.
+The lab platform applies the customer environment in the student's customer project when the lab starts. It is **one self-contained Terraform file in JSON syntax**: **`lab-setup/main.tf.json`**. Upload only that file. The VM startup scripts are not uploaded: each VM downloads its script from this GitHub repository at boot (metadata `startup-script-url`).
+
+The only required input is `project_id`; pass `region` / `zone` if needed. As a JSON variables file (for example `terraform.tfvars.json`):
+
+```json
+{ "project_id": "<CUSTOMER_PROJECT_ID>", "region": "us-west1" }
+```
+
+Manual run, for testing:
 
 ```bash
 cd lab-setup
-cp terraform.tfvars.example terraform.tfvars     # set project_id (and region)
 terraform init
-terraform apply
+terraform apply -var project_id=<CUSTOMER_PROJECT_ID> -var region=us-west1
 ```
 
 | Resource | Details |
 | :------- | :------ |
 | `customer-vpc` | Subnet `20.0.1.0/24`, Cloud Router and Cloud NAT. Firewall policy enforcement order `BEFORE_CLASSIC_FIREWALL`, so NSI interception is evaluated before the classic VPC rules. |
-| `pqc-web-server` (`20.0.1.2`) | Debian 12, public IP. Startup script `hosts-scripts/web-server-startup.sh`: nginx with classical TLS only, self-signed certificate, `/tmp/ngfw-inbound-cert.p12`. |
-| `pqc-compromised-host` (`20.0.1.3`) | Debian 12, no public IP. Startup script `hosts-scripts/compromised-host-startup.sh`: downloads `pqc-check`, installs `get-pqc-check`. |
+| `pqc-web-server` (`20.0.1.2`) | Debian 12, public IP. Startup script [`hosts-scripts/web-server-startup.sh`](hosts-scripts/web-server-startup.sh), fetched from GitHub: nginx with classical TLS only, self-signed certificate, `/tmp/ngfw-inbound-cert.p12`. |
+| `pqc-compromised-host` (`20.0.1.3`) | Debian 12, no public IP. Startup script [`hosts-scripts/compromised-host-startup.sh`](hosts-scripts/compromised-host-startup.sh), fetched from GitHub: downloads `pqc-check`, installs `get-pqc-check`. |
 | Classic VPC rules | IAP SSH (`35.235.240.0/20`), TCP 80/443 to the web server, intra-VPC. |
 
 | Variable | Description | Default |
@@ -855,10 +848,13 @@ terraform apply
 | `zone` | Zone of the two VMs | `<region>-a` |
 | `subnet_cidr` / `web_server_ip` / `compromised_host_ip` | Addressing used by this guide | `20.0.1.0/24` / `20.0.1.2` / `20.0.1.3` |
 | `web_allow_ips` | Sources allowed to reach the web server on 80/443 | `["0.0.0.0/0"]` |
-| `pqc_check_url` | Download URL of `pqc-check` | GitHub raw URL of this repository |
+| `machine_type` / `image` | VM size and boot image | `e2-small` / `debian-cloud/debian-12` |
+| `web_server_startup_script_url` | Startup script of `pqc-web-server` | `https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/web-server-startup.sh` |
+| `compromised_host_startup_script_url` | Startup script of `pqc-compromised-host` | `https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/compromised-host-startup.sh` |
+| `pqc_check_url` | Download URL of `pqc-check` | `https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/pqc-check-v4-ips-linux-amd64` |
 
 > [!IMPORTANT]
-> The VMs download `pqc-check` from `https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc/raw/main/hosts-scripts/pqc-check-v4-ips-linux-amd64`, so the repository must be **public** when the environment is created. If the download failed, students run `sudo get-pqc-check` on the VM.
+> The startup scripts and `pqc-check` are downloaded from GitHub, so the repository must be **public** when the environment is created. If it was private at that time, the VMs boot **without** nginx / `pqc-check`. To recover, make the repository public, then on each VM run `sudo google_metadata_script_runner startup` (or reset the VMs). The guest agent fetches the script again and runs it.
 
 <br>
 
@@ -871,6 +867,7 @@ terraform apply
 | `01-verify-lab.sh`: health checks not `HEALTHY` | The firewall is still booting; run `./01-verify-lab.sh --wait`. If it stays unhealthy, compare the loopbacks with the forwarding rules (section 2 of the script output). |
 | `02-configure-ngfw.sh`: content check fails | The firewall management interface needs DNS and internet access (Cloud NAT on the mgmt VPC). Re-run the script a few minutes later. |
 | `pqc-check: command not found` | The repository was private when the VM booted. Make it public, then on the VM run `sudo get-pqc-check`. |
+| nginx not running / no `get-pqc-check` on a VM | The startup script itself could not be downloaded (repository private at boot). Make it public, then run `sudo google_metadata_script_runner startup` on the VM. Check the log: `sudo journalctl -u google-startup-scripts`. |
 | `curl`: *certificate verify failed* after enabling decryption | Re-run `./03-trust-ca.sh`, and check that the decryption rule uses Forward Trust `ngfw-forward-trust`. |
 | Module 2: still `kex=X25519` | Check that the rule matched (**Monitor › Logs › Decryption**), that the profile has **PQC-Standard** and **PQ preferred for server side**, and that you committed. |
 | Module 3: browser still classical / connection reset | Clear the exclusion cache (Task 3.4 tip); check that the certificate `Lab-Inbound-Nginx-Cert` includes its key. |
@@ -895,8 +892,8 @@ terraform apply
 ## Appendix F: Repository layout
 
 ```text
-lab-setup/                 Terraform run by the lab platform (customer VPC + 2 Debian hosts)
-hosts-scripts/             host startup scripts + the pqc-check binary
+lab-setup/main.tf.json     single-file Terraform (JSON) run by the lab platform (customer VPC + 2 Debian hosts)
+hosts-scripts/             host startup scripts + the pqc-check binary (downloaded by the VMs from GitHub)
 producer/                  VM-Series, ILB, NSI deployment group, bootstrap.xml.tpl, decryption CAs
 consumer/                  NSI endpoint group / association / profile / firewall policy (no compute)
 lib/                       shared helpers of the lab scripts (gcloud, PAN-OS XML API, XML parsing)
