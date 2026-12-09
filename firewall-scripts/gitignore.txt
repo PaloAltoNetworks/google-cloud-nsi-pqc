@@ -1,0 +1,15 @@
+.DS_Store
+*.log
+.terraform/
+.terraform.lock.hcl
+.terraform.tfstate.lock.info
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# Private SSH key, admin password and exported CA certificates - never commit
+keys/
+# Terraform state holds the SSL forward-trust private key when decryption is enabled
+terraform.tfstate*
+# BYOL authcodes
+producer/bootstrap_files/authcodes
