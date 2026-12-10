@@ -65,6 +65,7 @@ Site-to-site IPsec VPNs face the same HNDL risk: their classical Diffie-Hellman 
 </details>
 
 <br>
+
 ## Lab topology
 
 NSI uses a *producer/consumer* model. The **producer** project runs the VM-Series firewall(s) behind an internal passthrough load balancer. The **consumer** (customer) project holds the workloads. A network firewall policy in the customer VPC intercepts their **inbound and outbound** traffic and sends it to the firewall over a GENEVE tunnel (UDP 6081). The firewall runs in **single-arm** mode with one dataplane interface (`ethernet1/1`): it decapsulates, inspects, decrypts and translates, then returns allowed packets through the tunnel.
