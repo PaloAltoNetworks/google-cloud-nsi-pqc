@@ -59,6 +59,15 @@ die()  { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 for c in terraform gcloud openssl ssh-keygen python3; do
   command -v "$c" >/dev/null || die "$c not found (Cloud Shell has all of them)"
 done
+# Files read by Terraform must be real files, not Git LFS pointers (a clone without git-lfs
+# gets a 3-line "version https://git-lfs.github.com/spec/v1" placeholder instead).
+for f in producer/bootstrap_files/init-cfg.txt producer/bootstrap_files/bootstrap.xml.tpl \
+         producer/bootstrap_files/dashboard.json.tpl; do
+  [ -s "$ROOT/$f" ] || die "missing file $f - clone the repository again"
+  if head -c 100 "$ROOT/$f" | grep -q '^version https://git-lfs'; then
+    die "$f is a Git LFS pointer, not the real file. Run: git lfs install && git lfs pull (or clone the repository again)"
+  fi
+done
 ACCOUNT="$(gcloud config get-value account 2>/dev/null || true)"
 [ -n "$ACCOUNT" ] || die "Not logged in to gcloud: run 'gcloud auth login'"
 if ! gcloud auth application-default print-access-token >/dev/null 2>&1 && [ -z "${CLOUD_SHELL:-}" ]; then
