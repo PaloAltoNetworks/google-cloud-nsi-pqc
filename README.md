@@ -56,11 +56,9 @@ Site-to-site IPsec VPNs face the same HNDL risk: their classical Diffie-Hellman 
 * [Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn)
 * [Module 6: Wrap-up](#module-6-wrap-up)
 * [Appendix A: NGFW CLI quick reference](#appendix-a-ngfw-cli-quick-reference)
-* [Appendix B: Architecture deep dive](#appendix-b-architecture-deep-dive)
-* [Appendix C: Lab platform, pre-creating the environment](#appendix-c-lab-platform-pre-creating-the-environment)
-* [Appendix D: Troubleshooting](#appendix-d-troubleshooting)
-* [Appendix E: Clean up](#appendix-e-clean-up)
-* [Appendix F: Repository layout](#appendix-f-repository-layout)
+* [Appendix B: Architecture](#appendix-b-architecture)
+* [Appendix C: Troubleshooting](#appendix-c-troubleshooting)
+* [Appendix D: Clean up](#appendix-d-clean-up)
 
 </details>
 
@@ -75,11 +73,9 @@ NSI uses a *producer/consumer* model. The **producer** project runs the VM-Serie
 
 | Component | Where | Role in the lab |
 | :-------- | :---- | :-------------- |
-| **VM-Series NGFW** (`pqc-panw-firewall-*`) | Producer project | PAN-OS 12.1.2+ (`vmseries-flex-bundle2-1223`), single-arm GENEVE on `ethernet1/1`. 1 firewall by default; the scripts support more. |
+| **VM-Series NGFW** (`pqc-panw-firewall-*`) | Producer project | PAN-OS 12.2.3, single-arm GENEVE on `ethernet1/1`. |
 | **`pqc-web-server`** (`20.0.1.2`, public IP) | Customer VPC | Debian 12. **nginx with classical TLS only** (UC 2 backend) and system `curl` with OpenSSL 3.0, which has no PQC (UC 1 legacy client). |
 | **`pqc-compromised-host`** (`20.0.1.3`) | Customer VPC | Debian 12. Simulates an insider or compromised workload exfiltrating data with `pqc-check --experimental-pqc-only` (UC 3). |
-| **Cloudflare** (`:443`) | Internet | PQC-ready service; `/cdn-cgi/trace` reports the negotiated key exchange (UC 1). |
-| **test.openquantumsafe.org** | Internet | OQS interoperability server. `:6006` = ML-KEM (sanctioned), `:6017` / `:6043` = FrodoKEM (the "C2" in UC 3). |
 | **Your browser** (Chrome / Edge 131+) | Your laptop | Modern PQC-capable external client (UC 2). |
 
 <br>
@@ -88,17 +84,11 @@ NSI uses a *producer/consumer* model. The **producer** project runs the VM-Serie
 
 ### Requirements
 
-* **Two Google Cloud projects:** a **producer** project for the firewall, and the **customer** (consumer) project that the lab platform has already prepared with `customer-vpc` and the two Debian hosts (see [Appendix C](#appendix-c-lab-platform-pre-creating-the-environment)).
-* **[Cloud Shell](https://shell.cloud.google.com)**, which includes `terraform`, `gcloud`, `openssl`, `python3` and `curl`.
+* **Two Google Cloud projects:** a **producer** project for the firewall, and the **customer** (consumer) project, which is already prepared for you with `customer-vpc` and the two Debian hosts.
+* **[Cloud Shell](https://shell.cloud.google.com)**, which includes all the tools you need (`gcloud`, `terraform`, `curl`, …).
 * **A modern browser** (Chrome / Edge 131+, Firefox 132+, Safari on macOS 15+) for Use Case 2.
-* **PAN-OS version:** 12.1.2 or later for Use Cases 1–3, **12.2.3 or later** for Use Case 4 (IPsec VPN). The lab image `vmseries-flex-bundle2-1223` covers both.
-* **IAM roles:**
-
-  | Scope | Roles |
-  | :---- | :---- |
-  | Producer project | `roles/compute.admin`, `roles/iam.serviceAccountAdmin`, `roles/iam.serviceAccountUser`, `roles/resourcemanager.projectIamAdmin`, `roles/storage.admin`, `roles/monitoring.editor`, `roles/networksecurity.interceptDeploymentAdmin`, `roles/serviceusage.serviceUsageAdmin` |
-  | Customer project | `roles/compute.networkAdmin`, `roles/compute.securityAdmin`, `roles/networksecurity.interceptEndpointAdmin`, `roles/networksecurity.securityProfileAdmin`, `roles/iap.tunnelResourceAccessor`, `roles/compute.instanceAdmin.v1` |
-  | Producer project, for your identity as the consumer | `roles/networksecurity.interceptDeploymentExternalUser`. `deploy.sh` grants it automatically when it can. |
+* **PAN-OS version:** your lab firewall runs PAN-OS 12.2.3, which supports all four use cases (Use Cases 1–3 need 12.1.2 or later, Use Case 4 needs 12.2.3 or later).
+* **Permissions:** your lab account already has the permissions it needs in both projects.
 
 ### Conventions used in this guide
 
@@ -152,13 +142,12 @@ pqc-web-server        RUNNING  20.0.1.2
 ./deploy.sh --producer-project <PRODUCER_PROJECT_ID>
 ```
 
-Answer `yes` to each Terraform apply (or add `--yes`). The script:
+Answer `yes` when you are asked to confirm (twice). The script:
 
-1. checks the tools, your login, the existing `customer-vpc`, and its region;
-2. generates the firewall admin password (`keys/admin_password`) and SSH key (`keys/panw_admin`). Only the password **hash** goes to Terraform;
-3. enables the APIs and grants you `interceptDeploymentExternalUser` on the producer project;
-4. applies **`producer/`**: VPCs, internal load balancer (one forwarding rule per zone), the firewall instance group, `bootstrap.xml` (loopbacks = forwarding-rule IPs, zones, routing, security rules), the decryption CAs and the intercept deployment group;
-5. applies **`consumer/`**: intercept endpoint group, association with `customer-vpc`, security profile and group, and network firewall policy. No VMs are created.
+1. checks your login and the pre-built `customer-vpc`;
+2. creates the firewall admin password (`keys/admin_password`) and SSH key (`keys/panw_admin`);
+3. deploys the **producer** side in the producer project: the VM-Series firewall behind an internal load balancer, with its base configuration, and the NSI intercept deployment group;
+4. deploys the **consumer** side in the customer project: the NSI intercept endpoint group, its association with `customer-vpc`, and the network firewall policy that sends the VPC traffic to the firewall.
 
 **Expected output (end):**
 
@@ -173,27 +162,24 @@ export DEPLOYMENT_GROUP=projects/<PRODUCER_PROJECT_ID>/locations/global/intercep
     ./01-verify-lab.sh --wait
 ```
 
-> [!TIP]
-> Other options: `--consumer-project` (default: the current gcloud project), `--region` (default: the region of `customer-vpc`), `--prefix` (default `pqc`), `--plan` (dry run).
-
 ### Task 1.3: Verify that the firewall is up
 
-🖥️ **Cloud Shell**: the firewall needs 10–15 minutes to boot and load its bootstrap configuration. Let the script wait for it:
+🖥️ **Cloud Shell**: the firewall needs 10–15 minutes to boot and load its base configuration. Let the script wait for it:
 
 ```bash
 ./01-verify-lab.sh --wait
 ```
 
-The check is read-only and covers every firewall in the instance group:
+The check only reads, it changes nothing:
 
 | Section | Checks |
 | :------ | :----- |
-| 1. Firewall instances | Every `pqc-panw-firewall-*` instance is `RUNNING` |
-| 2. Forwarding rules / bootstrap | Forwarding-rule IPs = loopbacks rendered into `bootstrap.xml`; the file is in the bucket, well-formed, and contains no private keys |
-| 3. NSI producer | Intercept deployment group and per-zone deployments are `ACTIVE` |
-| 4. NSI consumer | Endpoint group and association are `ACTIVE`, the firewall policy is associated with `customer-vpc`, both hosts are `RUNNING` |
-| 5. LB health | All health checks (forwarding rules × firewalls) are `HEALTHY` |
-| 6. Firewall (XML API) | Login, chassis ready, PAN-OS ≥ 12.1.2, last commit OK, licences, content version |
+| 1. Firewall | The firewall VM is `RUNNING` |
+| 2. Load balancer | The load-balancer addresses are configured on the firewall |
+| 3. NSI producer | The intercept deployment group and deployments are `ACTIVE` |
+| 4. NSI consumer | The endpoint group and association are `ACTIVE`, the firewall policy is attached to `customer-vpc`, both hosts are `RUNNING` |
+| 5. Health | The load balancer reports the firewall as `HEALTHY` |
+| 6. Firewall status | Login works, PAN-OS version, last commit, licences and content version |
 
 **Expected output (end):**
 
@@ -205,7 +191,7 @@ Next step:   ./02-configure-ngfw.sh
 
 ### Task 1.4: Configure the firewall: certificates, SSL Forward Proxy and content
 
-The loopbacks and security policy are already in `bootstrap.xml`. Certificates with private keys can't go there: PAN-OS encrypts a key with its master key only when it is imported through the API or UI, and a plain PEM key in bootstrap breaks every commit. This script imports them.
+The firewall booted with its base configuration (interfaces, zones, security policy). This script adds the SSL decryption certificates and the latest threat content.
 
 🖥️ **Cloud Shell**:
 
@@ -213,7 +199,7 @@ The loopbacks and security policy are already in `bootstrap.xml`. Certificates w
 ./02-configure-ngfw.sh
 ```
 
-For every firewall, the script imports the Terraform-generated certificates, wires them into SSL decryption, commits, and installs the latest Applications & Threats content (the PQC signatures need content ≥ 8692):
+The script imports the lab's SSL decryption certificates into the firewall, sets them up for SSL decryption, commits, and installs the latest Applications & Threats content (the PQC signatures need content ≥ 8692):
 
 | Certificate | Private key | Used as |
 | :---------- | :---------- | :------ |
@@ -303,7 +289,7 @@ which pqc-check                                             # /usr/local/bin/pqc
 ```
 
 > [!TIP]
-> If `pqc-check` is missing (the GitHub repository was not public when the VM booted), run `sudo get-pqc-check`.
+> If `pqc-check` is missing, run `sudo get-pqc-check` to download it again.
 
 `pqc-check` is a standalone TLS 1.3 client with three modes:
 
@@ -357,7 +343,7 @@ The traffic already flows through the firewall (NSI intercept), but it is not de
 
 ### Task 2.2: Review the Forward Trust and Forward Untrust certificates
 
-🔥 **NGFW web UI**: go to **Device › Certificate Management › Certificates**. `02-configure-ngfw.sh` imported the Terraform-generated lab CAs:
+🔥 **NGFW web UI**: go to **Device › Certificate Management › Certificates**. `02-configure-ngfw.sh` imported the lab CAs:
 
 | Certificate | Flag | Purpose |
 | :---------- | :--- | :------ |
@@ -365,7 +351,7 @@ The traffic already flows through the firewall (NSI intercept), but it is not de
 | `ngfw-forward-trust` | **Forward Trust Certificate** | Intermediate signed by `decrypt-root-ca`. The NGFW signs the impersonated server certificates with it. |
 | `ngfw-forward-untrust` | **Forward Untrust Certificate** | Separate self-signed CA, used when the real server certificate is untrusted, so the client still sees an error. |
 
-Open each certificate and confirm the flags. The private keys are stored **encrypted**, because they were imported over the XML API and not through bootstrap.
+Open each certificate and confirm the flags. The private keys are stored **encrypted** on the firewall.
 
 > [!TIP]
 > *(Optional, for learning)* You can **Generate** your own CA instead (for example `ECDSA 384` / `sha384`, CNSA 1.0) and mark it as Forward Trust. You then have to install its certificate on the hosts too (`/usr/local/share/ca-certificates/` + `sudo update-ca-certificates`), otherwise `curl` fails with `certificate verify failed`.
@@ -753,7 +739,8 @@ Site-to-site IPsec tunnels that carry enterprise, data-center and hybrid-cloud t
 
 <img src="images/panw-pqc-usecase4-ipsec-vpn-topology.jpg" width="100%">
 
-Both "sites" run **on your VM-Series**, each in its own logical router, so the whole IKEv2 / IPsec exchange happens inside the firewall. It needs no extra VMs, no customer VPC traffic and no NSI changes.
+> [!NOTE]
+> **About this lab setup:** for demonstration purposes, this lab uses a **self-looping IPsec setup**. Both sites run on the same firewall, each in its own logical router, and the tunnel runs between two loopback interfaces. In a real deployment the logic and configuration are the same, but each site is a separate IPsec device (for example two firewalls in different locations or clouds). Each device uses dedicated external interfaces with routable peer addresses and has real LAN subnets behind it.
 
 | | Site A | Site B |
 | :- | :----- | :----- |
@@ -764,7 +751,7 @@ Both "sites" run **on your VM-Series**, each in its own logical router, so the w
 | IKE gateway / IPsec tunnel | `gw-site-a` / `tunnel-site-a` | `gw-site-b` / `tunnel-site-b` |
 
 > [!NOTE]
-> Use Case 4 needs **PAN-OS 12.2.3 or later**. The lab image `vmseries-flex-bundle2-1223` meets this; `./01-verify-lab.sh` shows the version. These interfaces and logical routers are separate from the NSI configuration (`ethernet1/1`, `loopback.1`–`N`, logical router `default`), so Modules 2–4 keep working.
+> Use Case 4 requires **PAN-OS 12.2.3 or later**; your lab firewall already runs it.
 
 ### Task 5.1: Create the interface management profile, loopbacks and tunnel interfaces
 
@@ -851,12 +838,12 @@ You **deliberately select `hqc-192` for `AKE-2`** here, so that you can watch th
 | General | **Address Type** | `IPv4` |
 | General | **Interface** / **Local IP Address** | `loopback.10` / `172.30.10.1/32` |
 | General | **Peer IP Address Type** / **Peer Address** | `IP` / `172.30.20.1` |
-| General | **Authentication** | `Pre-Shared Key` = `PQC_Lab_Auth_PSK_2026!` |
+| General | **Authentication** | `Pre-Shared Key` = `PQC_Lab_Auth_PSK_2026!` (lab value) |
 | Advanced Options › IKEv2 | **IKE Crypto Profile** | `pqc-ike-lab` |
 | Advanced Options › IKEv2 | ☑ **Enable Fragmentation** | Required: ML-KEM public keys and ciphertexts don't fit in a standard 1500-byte UDP packet |
 | Advanced Options › IKEv2 | **Post-Quantum Key Encapsulation Mechanism** | ☑ **Enable** · ☑ **Block Vulnerable Cipher** |
 | Advanced Options › IKEv2 | **Post-Quantum Preshared Key** | ☑ **Enable** · **Negotiation Mode** `mandatory` |
-| Advanced Options › IKEv2 | **PPK key entry** | Name `ppk-1`, **Key** `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`, **Enabled** |
+| Advanced Options › IKEv2 | **PPK key entry** | Name `ppk-1`, **Key** `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef` (lab value), **Enabled** |
 
 Click **OK**.
 
@@ -869,7 +856,7 @@ Click **OK**.
 * Click **OK**.
 
 > [!IMPORTANT]
-> The PPK must be **identical** on both gateways, and in a real deployment it is distributed out of band. With `mandatory` mode, a peer without the PPK cannot establish the tunnel.
+> The PPK must be **identical** on both gateways. With `mandatory` mode, a peer without the PPK cannot establish the tunnel. In production, use long, randomly generated keys and distribute the PPK out of band.
 
 ### Task 5.6: Create the IPsec tunnels and the security rule
 
@@ -1008,7 +995,7 @@ Look for these log events:
 * Site-to-site VPNs can be made quantum-safe today: PQ PPK plus hybrid DH / `ML-KEM` key exchanges, with weak PQC ciphers refused at commit time.
 * With Google Cloud NSI, all of this is inserted transparently into a VPC, with no routing changes.
 
-When you are finished, clean up the environment: [Appendix E](#appendix-e-clean-up).
+When you are finished, clean up the environment: [Appendix D](#appendix-d-clean-up).
 
 <br>
 ---
@@ -1036,52 +1023,33 @@ When you are finished, clean up the environment: [Appendix E](#appendix-e-clean-
 
 <br>
 
-## Appendix B: Architecture deep dive
+## Appendix B: Architecture
 
-### Producer (VM-Series project): `producer/`
+### Producer side (firewall project)
 
-| Component | Description |
-| :-------- | :---------- |
-| Management / data VPCs | `mgmt` (firewall management, Cloud NAT) and `data` (GENEVE dataplane). |
-| Internal load balancer | UDP backend service with zonal affinity, plus **one forwarding rule per zone** at fixed IPs (`subnet_cidr_data` host `.11`, `.12`, ...). |
-| Managed instance group | VM-Series `vmseries-flex-bundle2-1223`, **min 1 / max 1** by default. The lab scripts loop over every `pqc-panw-firewall-*` instance. |
-| `bootstrap.xml` (rendered by Terraform) | Loopbacks carrying the forwarding-rule IPs (they answer the LB health check), `ethernet1/1`, logical router and default route, zones, address objects, security rules, `lab-vulnerability-protection`, update schedule. |
-| Decryption CAs (`certs.tf`) | Generated with the `tls` provider: `decrypt-root-ca` → `ngfw-forward-trust` (intermediate) and `ngfw-forward-untrust`. |
-| Intercept deployment group + deployments | One zonal deployment per forwarding rule, grouped into a single global deployment group. |
+| Component | Role |
+| :-------- | :--- |
+| Management and data VPCs | The firewall's management interface is in the management VPC; its dataplane interface `ethernet1/1` is in the data VPC. |
+| VM-Series firewall | Inspects, decrypts and translates the intercepted traffic. It boots with a base configuration: interfaces, zones, routing and security policy. |
+| Internal load balancer | Distributes the GENEVE traffic to the firewall(s), with one forwarding rule per zone. The firewall answers the load balancer's health checks on loopback interfaces. |
+| Intercept deployment group | The NSI "service" the producer offers: one deployment per zone, grouped into a deployment group that consumers connect to. |
 
-| Producer variable | Description | Default |
-| :---------------- | :---------- | :------ |
-| `image_name` | VM-Series image | `vmseries-flex-bundle2-1223` |
-| `min_firewalls` / `max_firewalls` | Instance group size | `1` / `1` |
-| `mgmt_public_ip` / `mgmt_allow_ips` | Firewall management access | `true` / `["0.0.0.0/0"]` |
-| `subnet_cidr_data` | Dataplane subnet. Forwarding rules and loopbacks use host `.11`, `.12`, ... | `10.0.1.0/28` |
-| `zonal_affinity_spillover` | LB zonal affinity mode | `ZONAL_AFFINITY_SPILL_CROSS_ZONE` |
+### Consumer side (customer project)
 
-> [!CAUTION]
-> `mgmt_allow_ips = ["0.0.0.0/0"]` is acceptable for a short-lived lab; restrict it whenever possible. The Terraform state in Cloud Shell contains the lab CA private keys, so never reuse these CAs elsewhere.
-
-### Consumer (customer project): `consumer/`
-
-The consumer creates **no compute resources**. It looks up the existing `customer-vpc` and adds only the NSI resources:
-
-| Component | Description |
-| :-------- | :---------- |
-| Intercept endpoint group | Points at the producer's intercept deployment group (cross-project). |
-| Endpoint group association | Associates the endpoint group with `customer-vpc`. |
-| Security profile / profile group | `CUSTOM_INTERCEPT` profile, used as the firewall-rule action. |
-| Network firewall policy | Priority 9: allow IAP SSH (not inspected). Priority 10: **ingress** `apply_security_profile_group`. Priority 11: **egress** `apply_security_profile_group`. |
-
-### Why the certificates are imported by a script
-
-The loopback IPs are statically assigned, so they are rendered straight into `bootstrap.xml`. **Certificates with private keys cannot be.** PAN-OS encrypts a private key with its master key only when the key is imported through the API or web UI. A plain-text PEM key in `bootstrap.xml` makes every commit fail with `failed to load: can't get key`. `02-configure-ngfw.sh` therefore imports the Terraform-generated CAs over the XML API after the firewall is up, with the keys protected by a one-time passphrase in transit.
+| Component | Role |
+| :-------- | :--- |
+| Intercept endpoint group | Connects the customer project to the producer's deployment group. |
+| Endpoint group association | Attaches the endpoint group to `customer-vpc`. |
+| Security profile (group) | A `CUSTOM_INTERCEPT` profile pointing at the endpoint group. Firewall rules use it as their action. |
+| Network firewall policy | Priority 9: allow IAP SSH (not inspected). Priority 10: **ingress** traffic to the firewall. Priority 11: **egress** traffic to the firewall. |
 
 ### Traffic flow
 
 <img src="images/diagram_flow1.png" width="100%">
 
 1. A lab host opens a connection to the internet. The packet matches the **egress** rule (priority 11), whose action is the security profile group.
-2. The packet is GENEVE-encapsulated and sent to the intercept deployment in the host's zone (zonal affinity keeps it there while healthy firewalls exist).
-3. The internal load balancer hands it to a firewall. `ethernet1/1` decapsulates it, applies the decryption policy (PQC translation / experimental-PQC blocking) and the security policy, then returns the allowed packet through the tunnel.
+2. The packet is GENEVE-encapsulated and sent to the intercept deployment in the host's zone.
+3. The internal load balancer hands it to the firewall. `ethernet1/1` decapsulates it, applies the decryption policy (PQC translation / experimental-PQC blocking) and the security policy, then returns the allowed packet through the tunnel.
 
 <img src="images/diagram_flow2.png" width="100%">
 
@@ -1089,108 +1057,33 @@ The loopback IPs are statically assigned, so they are rendered straight into `bo
 
 <br>
 
-## Appendix C: Lab platform, pre-creating the environment
-
-The lab platform applies the customer environment in the student's customer project when the lab starts. It is a **single self-contained Terraform file**, provided in two equivalent formats. **Upload only one of them:**
-
-| File | Format | Use it for |
-| :--- | :----- | :--------- |
-| **`lab-setup/json/main.tf.json`** | Terraform JSON syntax | Lab platforms that accept Terraform in JSON format only |
-| **`lab-setup/hcl/main.tf`** | Terraform HCL syntax | HCL-based tools, or manual runs |
-| **`lab-setup/yaml/main.tf.yaml`** | YAML form of the Terraform JSON | Platforms that accept YAML and convert it to Terraform JSON |
-
-All three files declare the same resources, variables and outputs; keep them in sync when you change one. Terraform itself reads only `.tf` and `.tf.json`. The YAML file is a 1:1 representation of `main.tf.json` (every expression is a quoted string), so a YAML-to-JSON conversion gives back a valid `main.tf.json`. Don't put both files in one folder: Terraform loads every `*.tf` and `*.tf.json` file in a directory and would declare every resource twice. The VM startup scripts are not uploaded: each VM downloads its script from this GitHub repository at boot (metadata `startup-script-url`).
-
-The only required input is `project_id`; pass `region` / `zone` if needed. As a JSON variables file (for example `terraform.tfvars.json`):
-
-```json
-{ "project_id": "<CUSTOMER_PROJECT_ID>", "region": "us-west1" }
-```
-
-Manual run, for testing (either folder):
-
-```bash
-cd lab-setup/hcl          # or: cd lab-setup/json
-terraform init
-terraform apply -var project_id=<CUSTOMER_PROJECT_ID> -var region=us-west1
-```
-
-| Resource | Details |
-| :------- | :------ |
-| `customer-vpc` | Subnet `20.0.1.0/24`, Cloud Router and Cloud NAT. Firewall policy enforcement order `BEFORE_CLASSIC_FIREWALL`, so NSI interception is evaluated before the classic VPC rules. |
-| `pqc-web-server` (`20.0.1.2`) | Debian 12, public IP. Startup script [`hosts-scripts/web-server-startup.sh`](hosts-scripts/web-server-startup.sh), fetched from GitHub: nginx with classical TLS only, self-signed certificate, `/tmp/ngfw-inbound-cert.p12`. |
-| `pqc-compromised-host` (`20.0.1.3`) | Debian 12, no public IP. Startup script [`hosts-scripts/compromised-host-startup.sh`](hosts-scripts/compromised-host-startup.sh), fetched from GitHub: downloads `pqc-check`, installs `get-pqc-check`. |
-| Classic VPC rules | IAP SSH (`35.235.240.0/20`), TCP 80/443 to the web server, intra-VPC. |
-
-| Variable | Description | Default |
-| :------- | :---------- | :------ |
-| `project_id` | Customer (consumer) project | — |
-| `region` | Region of the VPC. The producer must use the **same** region (NSI deployments are zonal). | `us-west1` |
-| `zone` | Zone of the two VMs | `<region>-a` |
-| `subnet_cidr` / `web_server_ip` / `compromised_host_ip` | Addressing used by this guide | `20.0.1.0/24` / `20.0.1.2` / `20.0.1.3` |
-| `web_allow_ips` | Sources allowed to reach the web server on 80/443 | `["0.0.0.0/0"]` |
-| `machine_type` / `image` | VM size and boot image | `e2-small` / `debian-cloud/debian-12` |
-| `web_server_startup_script_url` | Startup script of `pqc-web-server` | `https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/web-server-startup.sh` |
-| `compromised_host_startup_script_url` | Startup script of `pqc-compromised-host` | `https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/compromised-host-startup.sh` |
-| `pqc_check_url` | Download URL of `pqc-check` | `https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/pqc-check-v4-ips-linux-amd64` |
-
-> [!IMPORTANT]
-> The startup scripts and `pqc-check` are downloaded from GitHub, so the repository must be **public** when the environment is created. If it was private at that time, the VMs boot **without** nginx / `pqc-check`. To recover, make the repository public, then on each VM run `sudo google_metadata_script_runner startup` (or reset the VMs). The guest agent fetches the script again and runs it.
-
-<br>
-
-## Appendix D: Troubleshooting
+## Appendix C: Troubleshooting
 
 | Symptom | Fix |
 | :------ | :-- |
-| `deploy.sh`: *Customer VPC 'customer-vpc' not found* | The lab environment is missing or the wrong project is selected: `gcloud config set project <CUSTOMER_PROJECT_ID>`. |
-| Consumer apply: permission denied on the deployment group | Grant `roles/networksecurity.interceptDeploymentExternalUser` on the producer project to your identity, then re-run `./deploy.sh`. |
-| `01-verify-lab.sh`: health checks not `HEALTHY` | The firewall is still booting; run `./01-verify-lab.sh --wait`. If it stays unhealthy, compare the loopbacks with the forwarding rules (section 2 of the script output). |
-| `02-configure-ngfw.sh`: content check fails | The firewall management interface needs DNS and internet access (Cloud NAT on the mgmt VPC). Re-run the script a few minutes later. |
-| `pqc-check: command not found` | The repository was private when the VM booted. Make it public, then on the VM run `sudo get-pqc-check`. |
-| nginx not running / no `get-pqc-check` on a VM | The startup script itself could not be downloaded (repository private at boot). Make it public, then run `sudo google_metadata_script_runner startup` on the VM. Check the log: `sudo journalctl -u google-startup-scripts`. |
-| `curl`: *certificate verify failed* after enabling decryption | Re-run `./03-trust-ca.sh`, and check that the decryption rule uses Forward Trust `ngfw-forward-trust`. |
+| `deploy.sh`: *Customer VPC 'customer-vpc' not found* | The wrong project is selected: `gcloud config set project <CUSTOMER_PROJECT_ID>`, then run `./deploy.sh` again. |
+| `deploy.sh`: permission denied | Your lab account is missing a permission. Ask your lab instructor. |
+| `01-verify-lab.sh`: health checks not `HEALTHY` | The firewall is still booting; run `./01-verify-lab.sh --wait`. If it stays unhealthy after 25 minutes, ask your lab instructor. |
+| `02-configure-ngfw.sh`: content check fails | The firewall could not reach the update server yet. Wait a few minutes and run the script again. |
+| `pqc-check: command not found` | On the host, run `sudo get-pqc-check`. |
+| nginx not running on `pqc-web-server` | On the host, run `sudo google_metadata_script_runner startup` and wait a minute. |
+| `curl`: *certificate verify failed* after enabling decryption | Run `./03-trust-ca.sh` again, and check that the decryption rule uses Forward Trust `ngfw-forward-trust`. |
 | Module 2: still `kex=X25519` | Check that the rule matched (**Monitor › Logs › Decryption**), that the profile has **PQC-Standard** and **PQ preferred for server side**, and that you committed. |
 | Module 3: browser still classical / connection reset | Clear the exclusion cache (Task 3.4 tip); check that the certificate `Lab-Inbound-Nginx-Cert` includes its key. |
 | Module 4: baseline already blocked | `No-Decrypt-OQS` must be **above** `Outbound-PQC-Forward-Proxy`, and the PQC signature exceptions must not be enabled yet. |
 | Module 5: commit fails with *Vulnerable HQC Cipher in 'ake-2'* | Expected on the first commit (Task 5.7). Change **AKE-2** of `pqc-ike-lab` to `ml-kem-1024` and commit again. |
-| Module 5: PQ KEM / PQ PPK options missing in the IKE gateway | The firewall runs PAN-OS older than 12.2.3; check `show system info`. |
+| Module 5: PQ KEM / PQ PPK options missing in the IKE gateway | Check the PAN-OS version with `show system info`; Use Case 4 needs 12.2.3 or later. |
 | Module 5: IKE SA not established | Both gateways need the **same** PSK and PPK (`mandatory`), and **Fragmentation** enabled (ML-KEM messages exceed 1500 bytes). Check the **Next LR** routes with `show advanced-routing route` and the events with `show log system direction equal backward \| match vpn`. |
-| `03-trust-ca.sh`: SSH fails | The VM must be `RUNNING`, the IAP rule (`35.235.240.0/20`, TCP 22) must exist, and you need `roles/iap.tunnelResourceAccessor`. |
+| `gcloud compute ssh` or `03-trust-ca.sh` cannot connect to a host | Check that the host is `RUNNING` (Task 1.1), wait a minute and try again. If it still fails, ask your lab instructor. |
 
 <br>
 
-## Appendix E: Clean up
+## Appendix D: Clean up
 
 🖥️ **Cloud Shell**:
 
 ```bash
-./03-trust-ca.sh --remove      # optional, when the lab hosts are reused
-./destroy.sh                   # consumer first, then producer
+./destroy.sh
 ```
 
-`destroy.sh` removes only what `deploy.sh` created. The `lab-setup/` resources (`customer-vpc` and the two hosts) belong to the lab platform; remove them with `terraform destroy` in the folder you applied from (`lab-setup/json/` or `lab-setup/hcl/`).
-
-<br>
-
-## Appendix F: Repository layout
-
-```text
-lab-setup/json/main.tf.json  single-file Terraform, JSON syntax  } lab platform: customer VPC + 2 Debian hosts
-lab-setup/hcl/main.tf        single-file Terraform, HCL syntax   } (same configuration - use one of them)
-lab-setup/yaml/main.tf.yaml  same configuration as YAML           } (converts 1:1 to main.tf.json)
-lab-guide/                 this guide as HTML pages for lab platforms that accept HTML only: page 1
-                           01-access-lab.html (lab access, hand-written), pages 2-11 generated from README.md
-images/                    diagrams (topology, NSI traffic flow, Use Case 4 IPsec VPN topology)
-tools/md2html.py           regenerates lab-guide/ from README.md (python3 tools/md2html.py README.md lab-guide)
-tools/check_html.py        verifies lab-guide/ against README.md (python3 tools/check_html.py README.md lab-guide)
-hosts-scripts/             host startup scripts + the pqc-check binary (downloaded by the VMs from GitHub)
-producer/                  VM-Series, ILB, NSI deployment group, bootstrap.xml.tpl, decryption CAs
-consumer/                  NSI endpoint group / association / profile / firewall policy (no compute)
-lib/                       shared helpers of the lab scripts (gcloud, PAN-OS XML API, XML parsing)
-deploy.sh                  Task 1.2 - producer then consumer
-01-verify-lab.sh           Task 1.3 - firewall up? GCP resources healthy? (read-only)
-02-configure-ngfw.sh       Task 1.4 - certificates / SSL Forward Proxy / content (XML API)
-03-trust-ca.sh             Task 1.5 - lab hosts trust the decryption root CA
-destroy.sh                 Appendix E - teardown (consumer, then producer)
-```
+`destroy.sh` removes the firewall and the NSI resources you deployed in Task 1.2. The customer VPC and the two hosts are removed automatically when the lab ends.

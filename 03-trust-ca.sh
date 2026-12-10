@@ -108,7 +108,7 @@ for vm in "${VMS[@]}"; do
     bad "$vm: root CA not trusted:"; printf '%s\n' "$out" | tail -5 | sed 's/^/           /'; continue
   fi
   if printf '%s\n' "$out" | grep -q '^PQC=yes'; then ok "$vm: pqc-check installed"
-  else note "$vm: pqc-check not installed (repository public yet? then on the VM: sudo get-pqc-check)"; fi
+  else note "$vm: pqc-check not installed yet - on the VM run: sudo get-pqc-check"; fi
   note "$vm: $(printf '%s\n' "$out" | grep '^OpenSSL' | head -1) (classical client - no native PQC)"
 
   if [ "$vm" = "pqc-web-server" ]; then
@@ -131,7 +131,7 @@ if [ "$FAIL" -eq 0 ] && [ "$REMOVE" = 0 ]; then
   echo "  Firewall web UI  : https://${FW_IP:-<firewall-mgmt-ip>}  (admin / password: cat keys/admin_password)"
   echo "  Web server (UC2) : https://${WEB_IP:-<pqc-web-server-public-ip>}"
   echo "  Compromised host : gcloud compute ssh pqc-compromised-host --tunnel-through-iap --project $CONSUMER_PROJECT"
-  echo "Continue with README.md, Module 1 / Task 1.6 (lab tour), then Modules 2-5 (the PQC use cases)."
+  echo "Continue with the lab guide: Task 1.6 (tour the lab), then Modules 2-5 (the PQC use cases)."
 elif [ "$FAIL" -ne 0 ]; then
   printf '\033[1;31m%s problem(s).\033[0m Re-run ./03-trust-ca.sh when fixed.\n' "$FAIL"
 fi

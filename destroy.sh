@@ -70,4 +70,4 @@ case "$TARGET" in
   producer) destroy_producer ;;
   *) echo "Usage: $0 [all|consumer|producer]" >&2; exit 1 ;;
 esac
-info "Done. (lab-setup resources are managed by the lab platform)"
+info "Done. (the customer VPC and the two hosts are removed when the lab ends)"

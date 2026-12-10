@@ -82,7 +82,7 @@ for p in "$PRODUCER_PROJECT" "$CONSUMER_PROJECT"; do
   gcloud projects describe "$p" --format='value(projectId)' >/dev/null 2>&1 || die "Cannot access project $p"
 done
 gcloud compute networks describe "$VPC" --project "$CONSUMER_PROJECT" --format='value(name)' >/dev/null 2>&1 \
-  || die "Customer VPC '$VPC' not found in $CONSUMER_PROJECT - the lab environment (lab-setup/) must exist first"
+  || die "Customer VPC '$VPC' not found in $CONSUMER_PROJECT - check that the customer project is selected (gcloud config set project <CUSTOMER_PROJECT_ID>)"
 ok "customer VPC $VPC found"
 
 VPC_REGION="$(gcloud compute networks subnets list --project "$CONSUMER_PROJECT" \

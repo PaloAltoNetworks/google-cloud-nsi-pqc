@@ -399,9 +399,8 @@ PAGES = [
      ["### Task 5.5:"]),
     ("09-wrap-up-architecture.html", "Wrap-up, CLI reference and architecture",
      ["Module 6:", "Appendix A:", "Appendix B:"]),
-    ("10-lab-platform.html", "Appendix C: Lab platform setup", ["Appendix C:"]),
-    ("11-troubleshooting-cleanup.html", "Troubleshooting, clean up and repository layout",
-     ["Appendix D:", "Appendix E:", "Appendix F:"]),
+    ("10-troubleshooting-cleanup.html", "Troubleshooting and clean up",
+     ["Appendix C:", "Appendix D:"]),
 ]
 OFFSET = 2                      # page number of PAGES[0]
 TOTAL = len(PAGES) + OFFSET - 1  # including the hand-written page 1
@@ -476,10 +475,9 @@ def main():
                f'Page {num + 1} of {TOTAL} &middot; {html.escape(PAGES[n + 1][1])}</div>'
                if num < TOTAL else
                f'<div style="{S["pagenext"]}">&#9989; <strong>End of the lab guide.</strong></div>')
-        header = (f"<!-- Page {num}/{TOTAL}, generated from {src} by tools/md2html.py - do not edit "
-                  f"by hand. Edit {src}, then run: python3 tools/md2html.py {src} {dst} -->\n")
+        # No HTML comment in the output: the pages are student-facing and uploaded as-is.
         with open(os.path.join(dst, fname), "w", encoding="utf-8") as f:
-            f.write(header + f'<div style="{S["wrap"]}">\n{bar}\n{body}\n{nxt}\n</div>\n')
+            f.write(f'<div style="{S["wrap"]}">\n{bar}\n{body}\n{nxt}\n</div>\n')
         print(f"{fname:34} {len(body.encode()):>7} bytes  page {num:>2}/{TOTAL}  {title}")
     first = os.path.join(dst, FIRST_PAGE[0])
     if not os.path.exists(first):
