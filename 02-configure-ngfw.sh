@@ -21,7 +21,7 @@
 #                   93487-93506 need >= 8692) and antivirus             (skip: --no-content)
 #
 # Decryption profiles / decryption rules / PQC signature exceptions are NOT created - the
-# students build them in the lab (README.md, Modules 2-4).
+# students build them in the lab (README.md, Modules 2-5).
 #
 # Usage:
 #   ./02-configure-ngfw.sh [--firewall <name|ip>] [--no-content] [--wait]

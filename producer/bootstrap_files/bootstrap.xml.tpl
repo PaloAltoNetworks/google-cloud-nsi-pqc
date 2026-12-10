@@ -12,8 +12,8 @@
   NOT rendered (on purpose):
     * certificates / ssl-decrypt - a plain PEM key in bootstrap.xml breaks every commit;
       02-configure-ngfw.sh imports them over the XML API after the firewall is up.
-    * decryption rules / PQC decryption profiles / PQC signature exceptions - the students
-      build them in the lab (README.md, Modules 2-4).
+    * decryption rules / PQC decryption profiles / PQC signature exceptions / PQC IPsec VPN -
+      the students build them in the lab (README.md, Modules 2-5).
 -->
 <config version="11.2.0" urldb="paloaltonetworks">
   <mgt-config>

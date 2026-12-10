@@ -12,19 +12,23 @@ As Cryptographically Relevant Quantum Computers (CRQCs) advance, organizations f
 
 Migrating legacy applications, operating systems and IoT devices to PQC takes years. Meanwhile, malicious insiders or malware can abuse open-source experimental PQC libraries (OpenQuantumSafe `FrodoKEM`, `BIKE`, `HQC`) to build encrypted channels that traditional controls cannot inspect.
 
-**Palo Alto Networks NGFWs running PAN-OS 12.1.2+ address these challenges at the network layer:**
+Site-to-site IPsec VPNs face the same HNDL risk: their classical Diffie-Hellman key exchange is exactly what Shor's algorithm breaks.
+
+**Palo Alto Networks NGFWs running PAN-OS 12.1.2+ (12.2.3+ for the IPsec VPN use case) address these challenges at the network layer:**
 
 | # | Use case | What the firewall does | Module |
 | - | -------- | ---------------------- | ------ |
 | 1 | **Outbound quantum-safe cipher translation** (SSL Forward Proxy) | Accepts classical TLS from a legacy client and upgrades the internet leg to NIST `ML-KEM` (`TLS 1.3 + X25519MLKEM768`). | [Module 2](#module-2-use-case-1-outbound-quantum-safe-cipher-translation) |
 | 2 | **Inbound quantum-safe cipher translation** (SSL Inbound Inspection) | Terminates `ML-KEM` TLS from modern browsers, inspects the payload with Cloud-Delivered Security Services, and bridges to a legacy classical-TLS server. | [Module 3](#module-3-use-case-2-inbound-quantum-safe-cipher-translation) |
 | 3 | **Unsanctioned / experimental PQC detection and prevention** | Blocks evasion attempts with experimental PQC (`FrodoKEM`, `BIKE`, `HQC`) on decrypted traffic (decryption profile) and on undecrypted traffic (IPS signatures 93487–93506). | [Module 4](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion) |
+| 4 | **Quantum-safe site-to-site IPsec VPN** | Protects IKEv2 keys with a Post-Quantum Preshared Key (RFC 8784) plus classical DH and multiple `ML-KEM` key exchanges (RFC 9242 / 9370), and blocks vulnerable PQC ciphers (`hqc-192`) at commit time. | [Module 5](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn) |
 
 ### What you will learn
 
 * How Google Cloud NSI steers VPC traffic transparently to a VM-Series over GENEVE (single-arm, no routing changes).
 * How to build decryption profiles with the **PQC-Standard** / **PQC-Experimental** key-exchange settings and the **Post-Quantum preferred** session options.
-* How to prove each result with the decryption log, `pqc-check`, Cloudflare's trace endpoint, the nginx backend log and PAN-OS CLI counters.
+* How to build a quantum-safe IKEv2 / IPsec VPN with **PQ PPK**, **`IKE_INTERMEDIATE`** multiple key exchanges (`ML-KEM-768` + `ML-KEM-1024`) and **Block Vulnerable Cipher**.
+* How to prove each result with the decryption log, `pqc-check`, Cloudflare's trace endpoint, the nginx backend log, `show vpn ike-sa` / `ipsec-sa` and PAN-OS CLI counters.
 
 ### Lab at a glance
 
@@ -36,7 +40,8 @@ Migrating legacy applications, operating systems and IoT devices to PQC takes ye
 | [Module 2](#module-2-use-case-1-outbound-quantum-safe-cipher-translation) | Use Case 1: outbound PQC cipher translation | ~20 min |
 | [Module 3](#module-3-use-case-2-inbound-quantum-safe-cipher-translation) | Use Case 2: inbound PQC cipher translation | ~20 min |
 | [Module 4](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion) | Use Case 3: detect and block experimental PQC | ~25 min |
-| [Module 5](#module-5-wrap-up) | Wrap-up and clean-up | ~5 min |
+| [Module 5](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn) | Use Case 4: quantum-safe site-to-site IPsec VPN | ~30 min |
+| [Module 6](#module-6-wrap-up) | Wrap-up and clean-up | ~5 min |
 
 <details>
 <summary><b>Table of contents</b></summary>
@@ -48,7 +53,8 @@ Migrating legacy applications, operating systems and IoT devices to PQC takes ye
 * [Module 2: Use Case 1, Outbound Quantum-Safe Cipher Translation](#module-2-use-case-1-outbound-quantum-safe-cipher-translation)
 * [Module 3: Use Case 2, Inbound Quantum-Safe Cipher Translation](#module-3-use-case-2-inbound-quantum-safe-cipher-translation)
 * [Module 4: Use Case 3, Detect and Block Experimental PQC Evasion](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion)
-* [Module 5: Wrap-up](#module-5-wrap-up)
+* [Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn)
+* [Module 6: Wrap-up](#module-6-wrap-up)
 * [Appendix A: NGFW CLI quick reference](#appendix-a-ngfw-cli-quick-reference)
 * [Appendix B: Architecture deep dive](#appendix-b-architecture-deep-dive)
 * [Appendix C: Lab platform, pre-creating the environment](#appendix-c-lab-platform-pre-creating-the-environment)
@@ -84,6 +90,7 @@ NSI uses a *producer/consumer* model. The **producer** project runs the VM-Serie
 * **Two Google Cloud projects:** a **producer** project for the firewall, and the **customer** (consumer) project that the lab platform has already prepared with `customer-vpc` and the two Debian hosts (see [Appendix C](#appendix-c-lab-platform-pre-creating-the-environment)).
 * **[Cloud Shell](https://shell.cloud.google.com)**, which includes `terraform`, `gcloud`, `openssl`, `python3` and `curl`.
 * **A modern browser** (Chrome / Edge 131+, Firefox 132+, Safari on macOS 15+) for Use Case 2.
+* **PAN-OS version:** 12.1.2 or later for Use Cases 1–3, **12.2.3 or later** for Use Case 4 (IPsec VPN). The lab image `vmseries-flex-bundle2-1223` covers both.
 * **IAM roles:**
 
   | Scope | Roles |
@@ -225,7 +232,7 @@ All firewall(s) configured.
 ```
 
 > [!NOTE]
-> The script is safe to re-run. It deliberately does **not** create decryption profiles, decryption rules or PQC signature exceptions; you build those in Modules 2–4.
+> The script is safe to re-run. It deliberately does **not** create decryption profiles, decryption rules, PQC signature exceptions or VPN settings; you build those in Modules 2–5.
 
 ### Task 1.5: Make the lab hosts trust the decryption CA
 
@@ -267,6 +274,7 @@ cat keys/admin_password
 | **Policies › Security** | `gcp-lb-check-allow` (LB health checks) and `data-allow` (`data` → `data`; antivirus / anti-spyware `default`, vulnerability `lab-vulnerability-protection`) |
 | **Device › Certificate Management › Certificates** | `decrypt-root-ca`, `ngfw-forward-trust`, `ngfw-forward-untrust` |
 | **Policies › Decryption** | *Empty*: you build the rules in Modules 2–4 |
+| **Network › IPSec Tunnels** | *Empty*: you build the quantum-safe VPN in Module 5 |
 
 **2. Explore Host 1 (legacy web server).** 🖥️ **Cloud Shell**: `gcloud compute ssh pqc-web-server --tunnel-through-iap`, then 🐧 **pqc-web-server**:
 
@@ -725,19 +733,278 @@ The session is decrypted and inspected (it appears in **Monitor › Logs › Dec
 
 ---
 
-## Module 5: Wrap-up
+## Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN
+
+**Goal:** build a site-to-site IPsec VPN whose keys are protected against quantum attacks with a Post-Quantum Preshared Key (PQ PPK) and multiple `ML-KEM` key exchanges, and see the firewall refuse a vulnerable PQC cipher at commit time.
+**Time:** ~30 minutes.
+
+### Objective and business value
+
+Site-to-site IPsec tunnels that carry enterprise, data-center and hybrid-cloud traffic are prime targets for **"Harvest Now, Decrypt Later" (HNDL)** attacks. Classical Diffie-Hellman (ECDHE / DH groups 19, 20, 21) relies on mathematical problems that Shor's algorithm breaks on a Cryptographically Relevant Quantum Computer (CRQC), so encrypted IPsec traffic captured today could be decrypted in the future.
+
+**PAN-OS 12.2.3+ (Advanced Routing mode)** adds defense-in-depth quantum resistance and built-in cryptographic hygiene to IKEv2:
+
+| Capability | Standard | What it does |
+| :--------- | :------- | :----------- |
+| **Post-Quantum Preshared Key (PQ PPK)** | RFC 8784 | Mixes an out-of-band, high-entropy symmetric key (`mandatory` mode) into the IKEv2 key derivation, which removes the HNDL risk even if the DH exchange is classical. |
+| **Multiple key exchanges** (`IKE_INTERMEDIATE`) | RFC 9242 / RFC 9370 | Chains classical `DH20` (`ECP-384`) with NIST FIPS 203 `ML-KEM` rounds in Phase 1 (`AKE-1`, `AKE-2`), and `DH20 + ML-KEM-768` for Phase 2 Perfect Forward Secrecy. |
+| **Block Vulnerable Cipher** | PAN-OS | Refuses weak or vulnerable PQC candidates (such as `hqc-192`) at commit time, before they ever reach the dataplane. |
+
+<img src="images/panw-pqc-usecase4-ipsec-vpn-topology.jpg" width="100%">
+
+Both "sites" run **on your VM-Series**, each in its own logical router, so the whole IKEv2 / IPsec exchange happens inside the firewall. It needs no extra VMs, no customer VPC traffic and no NSI changes.
+
+| | Site A | Site B |
+| :- | :----- | :----- |
+| IKE endpoint (loopback) | `loopback.10` · `172.30.10.1/32` | `loopback.20` · `172.30.20.1/32` |
+| Simulated LAN (loopback) | `loopback.11` · `192.168.10.1/32` | `loopback.21` · `192.168.20.1/32` |
+| Tunnel interface | `tunnel.10` · `169.254.100.1/30` | `tunnel.20` · `169.254.100.2/30` |
+| Zone / logical router | `vpn-site-a` / `lr-site-a` | `vpn-site-b` / `lr-site-b` |
+| IKE gateway / IPsec tunnel | `gw-site-a` / `tunnel-site-a` | `gw-site-b` / `tunnel-site-b` |
+
+> [!NOTE]
+> Use Case 4 needs **PAN-OS 12.2.3 or later**. The lab image `vmseries-flex-bundle2-1223` meets this; `./01-verify-lab.sh` shows the version. These interfaces and logical routers are separate from the NSI configuration (`ethernet1/1`, `loopback.1`–`N`, logical router `default`), so Modules 2–4 keep working.
+
+### Task 5.1: Create the interface management profile, loopbacks and tunnel interfaces
+
+🔥 **NGFW web UI**:
+
+1. **Interface management profile:** go to **Network › Network Profiles › Interface Mgmt** and click **Add**. **Name** `pqc-vpn-ping`, under **Permitted Services** check **Ping**, then click **OK**.
+2. **Loopback interfaces:** go to **Network › Interfaces › Loopback** and add four interfaces:
+
+   | Interface | IPv4 | Interface Mgmt profile | Comment |
+   | :-------- | :--- | :--------------------- | :------ |
+   | `loopback.10` | `172.30.10.1/32` | — | `PQC Lab Site-A IKE Endpoint` |
+   | `loopback.11` | `192.168.10.1/32` | `pqc-vpn-ping` | `PQC Lab Site-A LAN` |
+   | `loopback.20` | `172.30.20.1/32` | — | `PQC Lab Site-B IKE Endpoint` |
+   | `loopback.21` | `192.168.20.1/32` | `pqc-vpn-ping` | `PQC Lab Site-B LAN` |
+
+3. **Tunnel interfaces:** go to **Network › Interfaces › Tunnel** and add two interfaces:
+
+   | Interface | IPv4 | Interface Mgmt profile | Comment |
+   | :-------- | :--- | :--------------------- | :------ |
+   | `tunnel.10` | `169.254.100.1/30` | `pqc-vpn-ping` | `PQC Lab Site-A Tunnel` |
+   | `tunnel.20` | `169.254.100.2/30` | `pqc-vpn-ping` | `PQC Lab Site-B Tunnel` |
+
+> [!NOTE]
+> PAN-OS requires loopback interfaces to use a `/32` mask (or no mask).
+
+### Task 5.2: Create the security zones and the two logical routers
+
+🔥 **NGFW web UI**:
+
+1. **Zones:** go to **Network › Zones** and click **Add** twice:
+   * **`vpn-site-a`**: Type `Layer3`, interfaces `loopback.10`, `loopback.11`, `tunnel.10`
+   * **`vpn-site-b`**: Type `Layer3`, interfaces `loopback.20`, `loopback.21`, `tunnel.20`
+2. **Logical routers:** go to **Network › Routing › Logical Routers**. Do **not** modify `default`. Click **Add** twice:
+   * **`lr-site-a`**: VRF `default`, interfaces `loopback.10`, `loopback.11`, `tunnel.10`
+   * **`lr-site-b`**: VRF `default`, interfaces `loopback.20`, `loopback.21`, `tunnel.20`
+3. In each logical router, open **Static Routes › IPv4** and add:
+
+   | Logical router | Route name | Destination | Interface | Next hop | Metric |
+   | :------------- | :--------- | :---------- | :-------- | :------- | :----- |
+   | `lr-site-a` | `to-site-b-ike` | `172.30.20.1/32` | — | **Next LR** → `lr-site-b` | `10` |
+   | `lr-site-a` | `to-site-b-lan` | `192.168.20.1/32` | `tunnel.10` | IP address `169.254.100.2` | `10` |
+   | `lr-site-b` | `to-site-a-ike` | `172.30.10.1/32` | — | **Next LR** → `lr-site-a` | `10` |
+   | `lr-site-b` | `to-site-a-lan` | `192.168.10.1/32` | `tunnel.20` | IP address `169.254.100.1` | `10` |
+
+The **Next LR** routes let the two IKE endpoints reach each other across the logical routers; the LAN routes send each site's LAN traffic into its tunnel.
+
+### Task 5.3: Create the PQC IKE crypto profile (with a deliberate vulnerable cipher)
+
+You **deliberately select `hqc-192` for `AKE-2`** here, so that you can watch the PAN-OS PQC cipher-hygiene guardrail block it in Task 5.7.
+
+🔥 **NGFW web UI**: go to **Network › Network Profiles › IKE Crypto** and click **Add**.
+
+* **Name:** `pqc-ike-lab`
+* **DH Group:** `group20`
+* **Encryption:** `aes-256-gcm`
+* **Authentication:** `non-auth` (the AEAD cipher `aes-256-gcm` provides integrity)
+* **Lifetime:** `8` hours
+* **Additional Key Exchange (AKE / PQC KEM):**
+  * **AKE-1:** `ml-kem-768`
+  * **AKE-2:** `hqc-192` (deliberately wrong, for the demo in Task 5.7)
+* Click **OK**.
+
+### Task 5.4: Create the PQC IPsec crypto profile
+
+🔥 **NGFW web UI**: go to **Network › Network Profiles › IPSec Crypto** and click **Add**.
+
+* **Name:** `pqc-ipsec-lab`
+* **IPSec Protocol:** `ESP`
+* **Encryption:** `aes-256-gcm` · **Authentication:** `none`
+* **DH Group (PFS):** `group20`
+* **Additional Key Exchange (AKE-1):** `ml-kem-768`
+* **Lifetime:** `1` hour
+* Click **OK**.
+
+### Task 5.5: Create the IKEv2 gateways with PQ KEM, PQ PPK and vulnerable-cipher blocking
+
+🔥 **NGFW web UI**: go to **Network › Network Profiles › IKE Gateways** and click **Add**.
+
+**1. `gw-site-a`:**
+
+| Tab | Setting | Value |
+| :-- | :------ | :---- |
+| General | **Name** / **Version** | `gw-site-a` / `IKEv2 only mode` |
+| General | **Address Type** | `IPv4` |
+| General | **Interface** / **Local IP Address** | `loopback.10` / `172.30.10.1/32` |
+| General | **Peer IP Address Type** / **Peer Address** | `IP` / `172.30.20.1` |
+| General | **Authentication** | `Pre-Shared Key` = `PQC_Lab_Auth_PSK_2026!` |
+| Advanced Options › IKEv2 | **IKE Crypto Profile** | `pqc-ike-lab` |
+| Advanced Options › IKEv2 | ☑ **Enable Fragmentation** | Required: ML-KEM public keys and ciphertexts don't fit in a standard 1500-byte UDP packet |
+| Advanced Options › IKEv2 | **Post-Quantum Key Encapsulation Mechanism** | ☑ **Enable** · ☑ **Block Vulnerable Cipher** |
+| Advanced Options › IKEv2 | **Post-Quantum Preshared Key** | ☑ **Enable** · **Negotiation Mode** `mandatory` |
+| Advanced Options › IKEv2 | **PPK key entry** | Name `ppk-1`, **Key** `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`, **Enabled** |
+
+Click **OK**.
+
+**2. `gw-site-b`:** add a second gateway with mirrored addressing and **identical** cryptographic settings:
+
+* **Name** `gw-site-b`, **Version** `IKEv2 only mode`
+* **Interface** `loopback.20`, **Local IP Address** `172.30.20.1/32`, **Peer Address** `172.30.10.1`
+* **Pre-Shared Key** `PQC_Lab_Auth_PSK_2026!`
+* **Advanced Options › IKEv2:** the same as `gw-site-a`: IKE Crypto Profile `pqc-ike-lab`, Fragmentation enabled, PQ KEM enabled with **Block Vulnerable Cipher**, PQ PPK enabled in `mandatory` mode with the same `ppk-1` key.
+* Click **OK**.
+
+> [!IMPORTANT]
+> The PPK must be **identical** on both gateways, and in a real deployment it is distributed out of band. With `mandatory` mode, a peer without the PPK cannot establish the tunnel.
+
+### Task 5.6: Create the IPsec tunnels and the security rule
+
+🔥 **NGFW web UI**:
+
+1. Go to **Network › IPSec Tunnels** and click **Add** twice (leave **Tunnel Monitor** unchecked):
+
+   | Name | Tunnel interface | Type | IKE gateway | IPSec crypto profile | Anti-Replay |
+   | :--- | :--------------- | :--- | :---------- | :------------------- | :---------- |
+   | `tunnel-site-a` | `tunnel.10` | `Auto Key` | `gw-site-a` | `pqc-ipsec-lab` | ☑ |
+   | `tunnel-site-b` | `tunnel.20` | `Auto Key` | `gw-site-b` | `pqc-ipsec-lab` | ☑ |
+
+2. Go to **Policies › Security** and click **Add**:
+
+   | Setting | Value |
+   | :------ | :---- |
+   | **Name** | `pqc-vpn-lab-allow` |
+   | **Source Zone** / **Source Address** | `vpn-site-a`, `vpn-site-b` / `any` |
+   | **Destination Zone** / **Destination Address** | `vpn-site-a`, `vpn-site-b` / `any` |
+   | **Application** / **Service** | `any` / `any` |
+   | **Action** | `Allow` |
+
+   Click **OK**. Don't commit yet.
+
+### Task 5.7: Watch the vulnerable PQC cipher get blocked, then fix it
+
+**1. Commit with `hqc-192`.** 🔥 **NGFW web UI**: click **Commit**.
+
+**Expected result:** the commit **fails** with this guardrail error from `ikemgr`:
+
+```text
+Vulnerable HQC Cipher in 'ake-2' for IKEv2 gateway 'gw-site-a' using profile 'pqc-ike-lab' is not allowed in this release. Please choose another PQC KEM listed in the DH Group.(Module: ikemgr)
+Vulnerable HQC Cipher in 'ake-2' for IKEv2 gateway 'gw-site-b' using profile 'pqc-ike-lab' is not allowed in this release. Please choose another PQC KEM listed in the DH Group.(Module: ikemgr)
+client ikemgr phase 1 failure
+Commit failed
+```
+
+Unlike systems that silently accept weak ciphers or fail ambiguously at runtime, PAN-OS checks PQC cipher hygiene **before** the configuration reaches the dataplane.
+
+**2. Fix AKE-2.** Go to **Network › Network Profiles › IKE Crypto**, open `pqc-ike-lab`, and under **Additional Key Exchange** change **AKE-2** from `hqc-192` to the NIST-standardized **`ml-kem-1024`**. Keep **AKE-1** `ml-kem-768` and **DH Group** `group20`. Click **OK**.
+
+**3. Commit again.**
+
+**Expected result:** `Configuration committed successfully`.
+
+### Task 5.8: Bring up and verify the quantum-safe tunnel
+
+⌨️ **NGFW CLI** (`ssh -i keys/panw_admin admin@<firewall-mgmt-ip>`). You can also check **Network › IPSec Tunnels** and **Monitor › Logs › System** in the web UI.
+
+**1. Start the IKEv2 and IPsec security associations:**
+
+```text
+test vpn ike-sa gateway gw-site-a
+test vpn ipsec-sa tunnel tunnel-site-a
+```
+
+**2. Phase 1, the IKEv2 SA:**
+
+```text
+show vpn ike-sa
+```
+
+**Expected output:**
+
+```text
+IKEv2 SAs
+Gateway ID  Peer-Address  Gateway Name  Role  SN  Algorithm                                                                        Established      Expiration       Xt  Child  ST
+----------  ------------  ------------  ----  --  ---------                                                                        -----------      ----------       --  -----  --
+1           172.30.20.1   gw-site-a     Init  5   PSK/DH20+PPK/AES256-GCM16/COMBINED/ML-KEM-768/ML-KEM-1024/NONE/NONE/NONE/NONE/NONE  Dec.09 08:00:08  Dec.09 16:00:08  0   2      Established
+2           172.30.10.1   gw-site-b     Resp  6   PSK/DH20+PPK/AES256-GCM16/COMBINED/ML-KEM-768/ML-KEM-1024/NONE/NONE/NONE/NONE/NONE  Dec.09 08:00:08  Dec.09 16:00:08  0   2      Established
+```
+
+Both gateways are **`Established`** with **`DH20+PPK`** (RFC 8784) and **`COMBINED/ML-KEM-768/ML-KEM-1024`** (RFC 9242 / 9370) negotiated together.
+
+**3. Phase 2, the IPsec SAs:**
+
+```text
+show vpn ipsec-sa
+```
+
+**Expected output:**
+
+```text
+GwID/client IP  TnID  Peer-Address  Tunnel(Gateway)           Algorithm                   SPI(in)   SPI(out)  life(Sec/KB)    remain-time(Sec)
+--------------  ----  ------------  ---------------           ---------                   -------   --------  ------------    ----------------
+1               1     172.30.20.1   tunnel-site-a(gw-site-a)  ESP/G256/   /DH20/ML-KEM-768  F20A1A9B  9FE219C6  3600/Unlimited  3579
+2               2     172.30.10.1   tunnel-site-b(gw-site-b)  ESP/G256/   /DH20/ML-KEM-768  9FE219C6  F20A1A9B  3600/Unlimited  3579
+```
+
+Both child SAs are active with **ESP AES-256-GCM** (`G256`) and hybrid PQC Perfect Forward Secrecy (**`DH20/ML-KEM-768`**). The SPIs mirror each other: one site's inbound SPI is the other site's outbound SPI.
+
+**4. System logs and routes:**
+
+```text
+show log system direction equal backward | match vpn
+show advanced-routing route
+```
+
+Look for these log events:
+
+| Log event | Confirms |
+| :-------- | :------- |
+| `Responder handling INTERMEDIATE` | `IKE_INTERMEDIATE` exchanges (RFC 9242) carried the extra ML-KEM rounds |
+| `IKEv2 IKE SA negotiation is succeeded ... PPK used` | The mandatory Post-Quantum Preshared Key (RFC 8784) was used |
+| `IKEv2 child SA negotiation is succeeded` | The IPsec SA is installed (SPI active) |
+
+`show advanced-routing route` lists the static routes of `lr-site-a` and `lr-site-b`, including the **Next LR** routes and the LAN routes via `tunnel.10` / `tunnel.20`.
+
+### ✅ Checkpoint: Module 5
+
+- [ ] The first commit failed with *Vulnerable HQC Cipher in 'ake-2'*
+- [ ] After changing AKE-2 to `ml-kem-1024`, the commit succeeded
+- [ ] `show vpn ike-sa` shows both gateways **Established** with `DH20+PPK` and `ML-KEM-768/ML-KEM-1024`
+- [ ] `show vpn ipsec-sa` shows both tunnels with `DH20/ML-KEM-768`
+
+> **What just happened?** The IKEv2 keys of this tunnel now depend on three independent secrets: the classical `DH20` exchange, two rounds of NIST `ML-KEM` carried in `IKE_INTERMEDIATE` messages, and the out-of-band PQ PPK. An attacker recording the traffic today would have to break all of them, so harvesting it gains nothing, even with a future quantum computer. The `Block Vulnerable Cipher` guardrail made sure no weak PQC candidate could slip into the configuration in the first place.
+
+<br>
+
+---
+
+## Module 6: Wrap-up
 
 | Use case | NGFW feature | Your evidence |
 | :------- | :----------- | :------------ |
 | 1. Outbound translation | SSL Forward Proxy + **PQC-Standard**, *PQ preferred server side* | Cloudflare `kex=X25519` → `kex=X25519MLKEM768`; decryption log client classical / server ML-KEM |
 | 2. Inbound translation | SSL Inbound Inspection + **PQC-Standard**, *PQ preferred client side* | Browser `X25519MLKEM768`; nginx log classical curve; `ssl_pqc_session_cnt` |
 | 3. Experimental PQC | **PQC-Experimental** disabled + *block unsupported cipher suites*; IPS signatures 93487–93506 | `--experimental-pqc-only` CONNECTED → BLOCKED; `ML-KEM` still CONNECTED |
+| 4. Quantum-safe IPsec VPN | IKEv2 **PQ PPK** (RFC 8784), **AKE** `ML-KEM-768` + `ML-KEM-1024` (RFC 9242 / 9370), PFS `DH20 + ML-KEM-768`, **Block Vulnerable Cipher** | Commit blocked for `hqc-192`; `show vpn ike-sa` `DH20+PPK … ML-KEM-768/ML-KEM-1024` **Established** |
 
 **Key takeaways**
 
 * PQC can be introduced **at the network layer today**, without touching legacy clients, servers or IoT devices.
 * The NGFW can be quantum-safe on one leg and classical on the other: translation in both directions.
 * Unsanctioned PQC is a real evasion technique; it is detected and blocked whether or not you decrypt.
+* Site-to-site VPNs can be made quantum-safe today: PQ PPK plus hybrid DH / `ML-KEM` key exchanges, with weak PQC ciphers refused at commit time.
 * With Google Cloud NSI, all of this is inserted transparently into a VPC, with no routing changes.
 
 When you are finished, clean up the environment: [Appendix E](#appendix-e-clean-up).
@@ -761,6 +1028,10 @@ When you are finished, clean up the environment: [Appendix E](#appendix-e-clean-
 | Monitor dataplane CPU utilization | `show running resource-monitor second last 60` |
 | Interfaces / loopbacks | `show interface logical` |
 | Routes (advanced routing) | `show advanced-routing route` |
+| Start the IKE / IPsec SAs (Use Case 4) | `test vpn ike-sa gateway gw-site-a` · `test vpn ipsec-sa tunnel tunnel-site-a` |
+| IKEv2 SAs: PPK and ML-KEM rounds (Use Case 4) | `show vpn ike-sa` |
+| IPsec SAs: PFS `DH20/ML-KEM-768` (Use Case 4) | `show vpn ipsec-sa` |
+| VPN system log events (Use Case 4) | `show log system direction equal backward \| match vpn` |
 
 <br>
 
@@ -881,6 +1152,9 @@ terraform apply -var project_id=<CUSTOMER_PROJECT_ID> -var region=us-west1
 | Module 2: still `kex=X25519` | Check that the rule matched (**Monitor › Logs › Decryption**), that the profile has **PQC-Standard** and **PQ preferred for server side**, and that you committed. |
 | Module 3: browser still classical / connection reset | Clear the exclusion cache (Task 3.4 tip); check that the certificate `Lab-Inbound-Nginx-Cert` includes its key. |
 | Module 4: baseline already blocked | `No-Decrypt-OQS` must be **above** `Outbound-PQC-Forward-Proxy`, and the PQC signature exceptions must not be enabled yet. |
+| Module 5: commit fails with *Vulnerable HQC Cipher in 'ake-2'* | Expected on the first commit (Task 5.7). Change **AKE-2** of `pqc-ike-lab` to `ml-kem-1024` and commit again. |
+| Module 5: PQ KEM / PQ PPK options missing in the IKE gateway | The firewall runs PAN-OS older than 12.2.3; check `show system info`. |
+| Module 5: IKE SA not established | Both gateways need the **same** PSK and PPK (`mandatory`), and **Fragmentation** enabled (ML-KEM messages exceed 1500 bytes). Check the **Next LR** routes with `show advanced-routing route` and the events with `show log system direction equal backward \| match vpn`. |
 | `03-trust-ca.sh`: SSH fails | The VM must be `RUNNING`, the IAP rule (`35.235.240.0/20`, TCP 22) must exist, and you need `roles/iap.tunnelResourceAccessor`. |
 
 <br>
@@ -904,6 +1178,11 @@ terraform apply -var project_id=<CUSTOMER_PROJECT_ID> -var region=us-west1
 lab-setup/json/main.tf.json  single-file Terraform, JSON syntax  } lab platform: customer VPC + 2 Debian hosts
 lab-setup/hcl/main.tf        single-file Terraform, HCL syntax   } (same configuration - use one of them)
 lab-setup/yaml/main.tf.yaml  same configuration as YAML           } (converts 1:1 to main.tf.json)
+lab-guide/                 this guide as HTML pages for lab platforms that accept HTML only: page 1
+                           01-access-lab.html (lab access, hand-written), pages 2-11 generated from README.md
+images/                    diagrams (topology, NSI traffic flow, Use Case 4 IPsec VPN topology)
+tools/md2html.py           regenerates lab-guide/ from README.md (python3 tools/md2html.py README.md lab-guide)
+tools/check_html.py        verifies lab-guide/ against README.md (python3 tools/check_html.py README.md lab-guide)
 hosts-scripts/             host startup scripts + the pqc-check binary (downloaded by the VMs from GitHub)
 producer/                  VM-Series, ILB, NSI deployment group, bootstrap.xml.tpl, decryption CAs
 consumer/                  NSI endpoint group / association / profile / firewall policy (no compute)
