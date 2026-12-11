@@ -17,7 +17,7 @@ image_name     = "vmseries-flex-bundle2-1223"
 # Optional
 # ------------------------------------------------
 subnet_cidr_mgmt = "10.0.0.0/28"
-subnet_cidr_data = "10.0.1.0/28"   # LB forwarding rules / loopbacks use host .11, .12, ...
+subnet_cidr_data = "10.0.1.0/26"   # LB forwarding rules / loopbacks use host .11, .12, ... (one per zone)
 prefix           = "pqc"
 max_firewalls    = 1                # the lab scripts support more than one firewall
 min_firewalls    = 1

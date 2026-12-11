@@ -84,8 +84,8 @@ variable "subnet_cidr_mgmt" {
 }
 
 variable "subnet_cidr_data" {
-  description = "The IPv4 CIDR for the dataplane subnet."
-  default     = "10.0.1.0/28"
+  description = "The IPv4 CIDR for the dataplane subnet. One internal LB forwarding rule per zone is placed at host .11, .12, ... - the subnet must be large enough for every zone of the region (Google Cloud reserves the first two and the last two addresses of a subnet)."
+  default     = "10.0.1.0/26"
   type        = string
 }
 

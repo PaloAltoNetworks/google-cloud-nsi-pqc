@@ -120,8 +120,18 @@ if [ ! -s "$ROOT/keys/admin_password" ]; then
     # 20 characters, guaranteed upper/lower/digit for the PAN-OS password complexity.
     printf 'Pa9%s\n' "$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 17)" >"$ROOT/keys/admin_password" )
 fi
-HASH="$(head -n1 "$ROOT/keys/admin_password" | tr -d '\r\n' | openssl passwd -5 -stdin)" \
-  || die "openssl passwd -5 failed (OpenSSL 1.1.1+ required)"
+# The hash is salted randomly, so it is created ONCE and stored in keys/admin_password.hash.
+# Re-hashing on every run would change bootstrap.xml, replace the instance template and
+# recreate the firewall on each re-run of deploy.sh.
+HASH_FILE="$ROOT/keys/admin_password.hash"
+PW_FP="$(head -n1 "$ROOT/keys/admin_password" | tr -d '\r\n' | openssl dgst -sha256 | awk '{print $NF}')"
+if [ -s "$HASH_FILE" ] && [ "$(sed -n 2p "$HASH_FILE")" = "$PW_FP" ]; then
+  HASH="$(sed -n 1p "$HASH_FILE")"
+else
+  HASH="$(head -n1 "$ROOT/keys/admin_password" | tr -d '\r\n' | openssl passwd -5 -stdin)" \
+    || die "openssl passwd -5 failed (OpenSSL 1.1.1+ required)"
+  ( umask 077; printf '%s\n%s\n' "$HASH" "$PW_FP" >"$HASH_FILE" )
+fi
 case "$HASH" in '$5$'*) ;; *) die "unexpected password hash format" ;; esac
 export TF_VAR_admin_password_hash="$HASH"
 export TF_VAR_public_key_path="$ROOT/keys/panw_admin.pub"
@@ -189,7 +199,7 @@ consumer_vpc_name = \"$VPC\""
 run_stage() {  # run_stage <dir>
   local dir="$1"
   info "==> $(basename "$dir"): terraform init"
-  terraform -chdir="$dir" init -input=false -upgrade >/dev/null
+  terraform -chdir="$dir" init -input=false #-upgrade >/dev/null
   info "==> $(basename "$dir"): terraform $MODE"
   if [ "$MODE" = "plan" ]; then
     terraform -chdir="$dir" plan -input=false

@@ -27,7 +27,9 @@ prep_vars() {
   # Producer variables without a default must be set for destroy as well.
   local h
   if [ -z "${TF_VAR_admin_password_hash:-}" ]; then
-    if [ -s "$ROOT/keys/admin_password" ]; then
+    if [ -s "$ROOT/keys/admin_password.hash" ]; then
+      h="$(sed -n 1p "$ROOT/keys/admin_password.hash")"   # same hash as deploy.sh used
+    elif [ -s "$ROOT/keys/admin_password" ]; then
       h="$(head -n1 "$ROOT/keys/admin_password" | tr -d '\r\n' | openssl passwd -5 -stdin)"
     else
       h="$(openssl passwd -5 destroy-placeholder)"

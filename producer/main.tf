@@ -132,6 +132,16 @@ resource "google_compute_subnetwork" "data" {
   ip_cidr_range = var.subnet_cidr_data
   region        = var.region
   network       = google_compute_network.data.id
+
+  lifecycle {
+    # Forwarding rules use host .11 + zone index. Google Cloud reserves the last two
+    # addresses of a subnet, so the last forwarding rule must stay below them
+    # (a /28 only fits 3 zones: .14 is reserved).
+    precondition {
+      condition     = 11 + length(local.zones) <= pow(2, 32 - tonumber(split("/", var.subnet_cidr_data)[1])) - 2
+      error_message = "subnet_cidr_data ${var.subnet_cidr_data} is too small for the ${length(local.zones)} zones of ${var.region}: forwarding rules need host .11 to .${10 + length(local.zones)}, and Google Cloud reserves the last two addresses. Use a /26 (default) or larger."
+    }
+  }
 }
 
 // Firewall rule to allow management access
