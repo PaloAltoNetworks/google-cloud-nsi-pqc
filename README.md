@@ -263,11 +263,16 @@ cat keys/admin_password
 | **Policies › Decryption** | *Empty*: you build the rules in Modules 2–4 |
 | **Network › IPSec Tunnels** | *Empty*: you build the quantum-safe VPN in Module 5 |
 
-**2. Explore Host 1 (legacy web server).** 🖥️ **Cloud Shell**: `gcloud compute ssh pqc-web-server --tunnel-through-iap`, then 🐧 **pqc-web-server**:
+**2. Explore Host 1 (legacy web server).** 🖥️ **Cloud Shell**: 
+```bash
+gcloud compute ssh pqc-web-server --tunnel-through-iap
+```
+
+**Run below command:**
 
 ```bash
-systemctl is-active nginx                                   # active
-openssl version                                             # OpenSSL 3.0.x - no native PQC
+systemctl is-active nginx                                   
+openssl version                                             
 grep -E 'ssl_protocols|ssl_ecdh_curve' /etc/nginx/sites-available/default
 ```
 
@@ -282,7 +287,12 @@ OpenSSL 3.0.x ...
 
 nginx offers **classical curves only** (no ML-KEM) and logs every handshake to `/var/log/nginx/tls_debug.log` (`tls=… cipher=… curve=…`). Its self-signed certificate (`CN=pqc-test.lab.local`, SANs include the public IP) is exported as `/tmp/ngfw-inbound-cert.p12`, passphrase `Pal0Alt0Lab!`. Type `exit` to leave.
 
-**3. Explore Host 2 (compromised host).** 🖥️ **Cloud Shell**: `gcloud compute ssh pqc-compromised-host --tunnel-through-iap`, then 🐧 **pqc-compromised-host**:
+**3. Explore Host 2 (compromised host).** 🖥️ **Cloud Shell**: 
+```bash
+gcloud compute ssh pqc-compromised-host --tunnel-through-iap
+```
+
+then on 🐧 **pqc-compromised-host**:
 
 ```bash
 which pqc-check                                             # /usr/local/bin/pqc-check
