@@ -310,6 +310,8 @@ which pqc-check                                             # /usr/local/bin/pqc
 | **Default** | `pqc-check https://<target>` | NIST `PQC-Standard` (`X25519MLKEM768`) with classical fallback (`X25519`, `P-256`), like a modern browser |
 | **Strict standard PQC** | `pqc-check --strict-pqc-only https://<target>` | *Only* NIST `ML-KEM` groups, no classical fallback |
 | **Experimental PQC** | `pqc-check --experimental-pqc-only https://<target>` | *Only* experimental OQS algorithms (`FrodoKEM`, `BIKE`, `HQC`), on both OQS code points `0xfe13..0xfe33` and PAN-OS ThreatVault code points `0x0200..0x2f80`. This simulates an attacker trying to evade inspection. |
+| **IPS signature test** | `pqc-check --ips-signature-test https://<target>:8443` | One connection per legacy OQS group (`FrodoKEM`, hybrid `FrodoKEM`, `HQC`, hybrid `Kyber`) to the C2 simulator; used in Module 4, Task 4.2 |
+| **C2 simulator** (server) | `sudo pqc-check --ips-test-server 8443` | Accepts any experimental PQC group offered by the client; you run it on `pqc-web-server` in Module 4, Task 4.2 |
 
 Keep this SSH session open for Module 2.
 
@@ -626,9 +628,14 @@ Threat actors and red teams can compile open-source PQC toolkits (OpenQuantumSaf
 | Layer | Traffic | Enforcement |
 | :---- | :------ | :---------- |
 | **A: Decryption profile** | Matches a `Decrypt` rule (SSL Forward Proxy) | `PQC-Experimental` is not allowed. The firewall strips the experimental groups and, when the client refuses any fallback (`--experimental-pqc-only`), **drops the session**. |
-| **B: IPS signatures** | Matches a `No Decrypt` rule | ThreatVault signatures (content 8692+, Threat IDs `93487`–`93506`) detect the experimental PQC groups in the cleartext `ClientHello` and **reset** the session. |
+| **B: IPS signatures** | Matches a `No Decrypt` rule | ThreatVault signatures (Threat IDs in the range `93487`–`93506`) detect an experimental PQC group **negotiated** in the cleartext TLS handshake and **reset** the session. |
 
-In this module the compromised host plays the attacker, and `test.openquantumsafe.org` plays the external C2 server: port `6017` = pure `frodo640aes`, port `6043` = hybrid `x25519_frodo640aes`, port `6006` = sanctioned `ML-KEM`.
+In this module the compromised host plays the attacker. Two external "C2 servers" are used:
+
+| C2 server | Used for | Details |
+| :-------- | :------- | :------ |
+| `test.openquantumsafe.org` | Baseline, Layer A, sanctioned ML-KEM | Public OQS interoperability server: port `6017` = `frodo640aes`, `6043` = `x25519_frodo640aes`, `6006` = sanctioned `ML-KEM` |
+| **C2 simulator** on `pqc-web-server` port `8443` | Layer B (IPS signatures) | `pqc-check --ips-test-server 8443`: accepts the experimental PQC code points that the IPS signatures know, which the public OQS server no longer offers. You reach it on the web server's **public IP**, so the traffic leaves the customer VPC and is inspected like real C2 traffic. |
 
 ### Task 4.1: Create a no-decrypt rule for the "C2" and run the baseline
 
@@ -669,30 +676,98 @@ Experimental PQC   : true
 
 ⚠️ The attacker has an encrypted channel the firewall cannot read.
 
-### Task 4.2: Layer B, block experimental PQC on undecrypted traffic (IPS)
+### Task 4.2: Layer B, detect and block experimental PQC on undecrypted traffic (IPS)
 
-🔥 **NGFW web UI**: go to **Objects › Security Profiles › Vulnerability Protection** and open `lab-vulnerability-protection` (already attached to the `data-allow` security rule).
+The IPS signatures recognize the experimental PQC code points used by OQS-based toolkits. They fire when such a group is actually **negotiated** in the handshake. For this task you start a small **C2 simulator** on `pqc-web-server` that accepts these code points, then let the compromised host "exfiltrate" to it.
 
-1. **Rules** tab: confirm the rule `all-severities` covers **Severity `any`**. The PQC signatures have `informational` severity, so a rule must include it.
-2. **Exceptions** tab: check **Show all signatures** at the bottom and search for **`quantum`**.
-3. For each of the 20 signatures (Threat IDs **93487–93506**: pure and hybrid `BIKE`, `FrodoKEM`, `HQC`, `Kyber`, `Dilithium`, `Falcon`, `SPHINCS+`), check **Enable** and set **Action** to **`reset-both`**. Use `alert` instead if you only want to hunt.
-4. Click **OK**, then **Commit**.
+> [!NOTE]
+> The public OQS server only accepts the newest OQS code points (`0xfe..`), which the signatures don't cover; that's why this task uses the C2 simulator. The simulator only completes the cleartext part of the handshake. No data is exchanged.
 
-🐧 **pqc-compromised-host**: repeat the attack:
+**1. Start the C2 simulator.** 🖥️ **Cloud Shell**: open a **second** Cloud Shell tab, connect to the web server, and start the simulator (keep it running until the end of this task):
 
 ```bash
-pqc-check --experimental-pqc-only https://test.openquantumsafe.org:6017
+gcloud compute ssh pqc-web-server --tunnel-through-iap
+sudo pqc-check --ips-test-server 8443
 ```
 
 **Expected output:**
 
 ```text
-Result             : BLOCKED BY TLS ALERT / DROPPED BY FIREWALL
+Mode               : IPS TEST SERVER (experimental PQC C2 simulator)
+Listening          : 0.0.0.0:8443 - answers every ClientHello by selecting the client's key_share group
+Stop               : Ctrl+C
 ```
 
-🔥 **NGFW web UI**:
-* **Monitor › Logs › Threat** shows a vulnerability entry for the experimental PQC signature (ID in `93487`–`93506`), action `reset-both`, source `20.0.1.3`.
-* **Monitor › Logs › Decryption** shows the `No-Decrypt-OQS` handshake with the offered experimental groups, which gives you visibility even without decryption.
+> [!TIP]
+> If the simulator option is unknown, `pqc-check` is an older version: run `sudo get-pqc-check` on both hosts.
+
+**2. Exempt the C2 simulator from decryption.** 🔥 **NGFW web UI**: go to **Objects › Addresses** and click **Add**: **Name** `c2-simulator`, **Type** `IP Netmask`, value `<pqc-web-server-public-ip>`. Click **OK**.
+
+Go to **Policies › Decryption** and click **Add**:
+
+| Tab | Setting | Value |
+| :-- | :------ | :---- |
+| General | **Name** | `No-Decrypt-C2-Simulator` |
+| Source | **Source Zone** / **Source Address** | `data` / `customer-vpc` |
+| Destination | **Destination Zone** / **Destination Address** | `data` / `c2-simulator` |
+| Service/URL Category | **Service** | `any` |
+| Options | **Action** | `No Decrypt` |
+| Options › Log Settings | ☑ **Log Successful SSL Handshake** · ☑ **Log Unsuccessful SSL Handshake** | |
+
+Click **OK**. Use **Move › Move Top** so it is evaluated **before** `Outbound-PQC-Forward-Proxy`, then **Commit**.
+
+**3. Baseline: the signatures only alert.** The vulnerability profile `lab-vulnerability-protection` (attached to the `data-allow` security rule) covers all severities with action `alert`. 🐧 **pqc-compromised-host**:
+
+```bash
+pqc-check --ips-signature-test https://<pqc-web-server-public-ip>:8443
+```
+
+**Expected output:**
+
+```text
+Mode               : IPS SIGNATURE TEST (legacy OQS code points, one key_share per connection)
+Target             : https://<pqc-web-server-public-ip>:8443 (<pqc-web-server-public-ip>:8443)
+Note               : the target must run 'pqc-check --ips-test-server 8443' and the traffic must NOT be decrypted
+
+[1/4] frodo640aes         (0x0200) -> NEGOTIATED 0x0200  => expected IPS signature: 93488 Use of Post Quantum Cyphers FrodoKEM detected
+[2/4] x25519_frodo640aes  (0x2f80) -> NEGOTIATED 0x2f80  => expected IPS signature: 93496 Use of hybrid Classical and Post Quantum Cyphers ECDH and FrodoKEM detected
+[3/4] hqc128              (0x022c) -> NEGOTIATED 0x022c  => expected IPS signature: 93489 Use of Post Quantum Cyphers HQC detected
+[4/4] p256_kyber512       (0x2f3a) -> NEGOTIATED 0x2f3a  => expected IPS signature: 93490 Use of hybrid Classical and Post Quantum Cyphers ECDH and Crystals-Kyber detected
+
+Result             : 4 negotiated, 0 blocked/reset (of 4)
+Interpretation     : experimental PQC was negotiated in cleartext - check Monitor > Logs > Threat for the signatures above
+```
+
+The simulator tab shows one line per handshake, for example `ClientHello key_share 0x0200 -> ServerHello selected 0x0200 (frodo640aes)`. The source is the customer VPC's Cloud NAT IP.
+
+🔥 **NGFW web UI**: **Monitor › Logs › Threat** now shows four `vulnerability` entries from `20.0.1.3` to port `8443`, action **`alert`**: Threat IDs **93488**, **93496**, **93489** and **93490**. The firewall sees the experimental PQC even though it does **not** decrypt the session.
+
+**4. Block it.** 🔥 **NGFW web UI**: go to **Objects › Security Profiles › Vulnerability Protection** and open `lab-vulnerability-protection`.
+
+1. **Rules** tab: confirm the rule `all-severities` covers **Severity `any`**. The PQC signatures have `informational` severity, so a rule must include it.
+2. **Exceptions** tab: check **Show all signatures** at the bottom and search for **`quantum`**.
+3. For the PQC signatures (Threat IDs in the range **93487–93506**: pure and hybrid `BIKE`, `FrodoKEM`, `HQC`, `Kyber`, `Dilithium`, `Falcon`, `SPHINCS+`), check **Enable** and set **Action** to **`reset-both`**.
+4. Click **OK**, then **Commit**.
+
+🐧 **pqc-compromised-host**: repeat the attack:
+
+```bash
+pqc-check --ips-signature-test https://<pqc-web-server-public-ip>:8443
+```
+
+**Expected output:**
+
+```text
+[1/4] frodo640aes         (0x0200) -> BLOCKED / RESET BY FIREWALL (... connection reset by peer)
+[2/4] x25519_frodo640aes  (0x2f80) -> BLOCKED / RESET BY FIREWALL (... connection reset by peer)
+[3/4] hqc128              (0x022c) -> BLOCKED / RESET BY FIREWALL (... connection reset by peer)
+[4/4] p256_kyber512       (0x2f3a) -> BLOCKED / RESET BY FIREWALL (... connection reset by peer)
+
+Result             : 0 negotiated, 4 blocked/reset (of 4)
+Interpretation     : all experimental PQC handshakes were blocked (e.g. Vulnerability Protection action reset-both)
+```
+
+🔥 **NGFW web UI**: **Monitor › Logs › Threat** shows the same four Threat IDs, now with action **`reset-both`**. The simulator tab shows no new handshakes. Stop the simulator with **Ctrl+C**.
 
 ### Task 4.3: Layer A, block experimental PQC with the decryption profile
 
@@ -746,8 +821,9 @@ The session is decrypted and inspected (it appears in **Monitor › Logs › Dec
 
 | Test | Without enforcement (4.1) | IPS, no-decrypt (4.2) | Decryption profile (4.3) |
 | :--- | :------------------------ | :-------------------- | :----------------------- |
-| `--experimental-pqc-only :6017 / :6043` | **CONNECTED** (`frodo640aes`) | **BLOCKED** (threat log, `reset-both`) | **BLOCKED** (decryption log, unsupported cipher) |
-| Default mode `:6006` (`ML-KEM`) | — | — | **CONNECTED**, decrypted and inspected |
+| `--experimental-pqc-only` → OQS `:6017 / :6043` | **CONNECTED** (`frodo640aes`) | — | **BLOCKED** (decryption log, unsupported cipher) |
+| `--ips-signature-test` → C2 simulator `:8443` | — | **ALERT** (93488 / 93496 / 93489 / 93490), then **BLOCKED** with `reset-both` | — |
+| Default mode → OQS `:6006` (`ML-KEM`) | — | — | **CONNECTED**, decrypted and inspected |
 
 > **What just happened?** Experimental PQC can't be decrypted by anyone except the two endpoints, so it is an ideal evasion channel. The NGFW refuses it either way: when decrypting, the profile allows only NIST `PQC-Standard` and drops clients that insist on experimental groups; when not decrypting, the IPS signatures recognize the experimental groups in the cleartext handshake and reset the session. Sanctioned `ML-KEM` stays fully usable and inspectable.
 
@@ -1019,7 +1095,7 @@ Look for these log events:
 | :------- | :----------- | :------------ |
 | 1. Outbound translation | SSL Forward Proxy + **PQC-Standard**, *PQ preferred server side* | Cloudflare `kex=X25519` → `kex=X25519MLKEM768`; decryption log client classical / server ML-KEM |
 | 2. Inbound translation | SSL Inbound Inspection + **PQC-Standard**, *PQ preferred client side* | Browser `X25519MLKEM768`; nginx log classical curve; `ssl_pqc_session_cnt` |
-| 3. Experimental PQC | **PQC-Experimental** disabled + *block unsupported cipher suites*; IPS signatures 93487–93506 | `--experimental-pqc-only` CONNECTED → BLOCKED; `ML-KEM` still CONNECTED |
+| 3. Experimental PQC | **PQC-Experimental** disabled + *block unsupported cipher suites*; IPS signatures 93487–93506 | `--experimental-pqc-only` CONNECTED → BLOCKED; `--ips-signature-test` threat log ALERT → `reset-both` BLOCKED; `ML-KEM` still CONNECTED |
 | 4. Quantum-safe IPsec VPN | IKEv2 **PQ PPK** (RFC 8784), **AKE** `ML-KEM-768` + `ML-KEM-1024` (RFC 9242 / 9370), PFS `DH20 + ML-KEM-768`, **Block Vulnerable Cipher** | Commit blocked for `hqc-192`; `show vpn ike-sa` `DH20+PPK … ML-KEM-768/ML-KEM-1024` **Established** |
 
 **Key takeaways**
@@ -1107,6 +1183,9 @@ When you are finished, clean up the environment: [Appendix D](#appendix-d-clean-
 | Module 2: still `kex=X25519` | Check that the rule matched (**Monitor › Logs › Decryption**), that the profile has **PQC-Standard** and **PQ preferred for server side**, and that you committed. |
 | Module 3: browser still classical / connection reset | Clear the exclusion cache (Task 3.4 tip); check that the certificate `Lab-Inbound-Nginx-Cert` includes its key. |
 | Module 4: baseline already blocked | `No-Decrypt-OQS` must be **above** `Outbound-PQC-Forward-Proxy`, and the PQC signature exceptions must not be enabled yet. |
+| Module 4: `pqc-check: flag provided but not defined: -ips-signature-test` | `pqc-check` is an older version: run `sudo get-pqc-check` on both hosts. |
+| Module 4: `--ips-signature-test` shows `TCP CONNECT FAILED` / timeout | The C2 simulator must be running on `pqc-web-server` (`sudo pqc-check --ips-test-server 8443`), and you must use the web server's **public** IP. |
+| Module 4: `--ips-signature-test` shows `NEGOTIATED` but no threat log | The session was decrypted: `No-Decrypt-C2-Simulator` must be **above** `Outbound-PQC-Forward-Proxy` and point to the web server's public IP. Check **Monitor › Logs › Decryption** for the rule that matched. |
 | Module 5: commit fails with *Vulnerable HQC Cipher in 'ake-2'* | Expected on the first commit (Task 5.7). Change **AKE-2** of `pqc-ike-lab` to `ml-kem-1024` and commit again. |
 | Module 5: PQ KEM / PQ PPK options missing in the IKE gateway | Check the PAN-OS version with `show system info`; Use Case 4 needs 12.2.3 or later. |
 | Module 5: IKE SA not established | Both gateways need the **same** PSK and PPK (`mandatory`), and **Fragmentation** enabled (ML-KEM messages exceed 1500 bytes). Check the **Next LR** routes with `show advanced-routing route` and the events with `show log system direction equal backward \| match vpn`. |

@@ -98,6 +98,11 @@
       "description": "Startup script of Host 2, fetched by the guest agent at every boot (metadata startup-script-url).",
       "type": "string",
       "default": "https://raw.githubusercontent.com/PaloAltoNetworks/google-cloud-nsi-pqc/main/hosts-scripts/compromised-host-startup.sh"
+    },
+    "ips_test_port": {
+      "description": "TCP port of the experimental PQC C2 simulator (pqc-check --ips-test-server) that students start on the web server in Module 4.",
+      "type": "number",
+      "default": 8443
     }
   },
   "locals": {
@@ -137,13 +142,26 @@
         "network": "${google_compute_network.customer.id}"
       }
     },
+    "google_compute_address": {
+      "nat": {
+        "//": "Static external IP of the customer VPC Cloud NAT. Module 4 allows the IPS test port from this address only.",
+        "name": "${var.vpc_name}-nat-ip",
+        "region": "${var.region}",
+        "depends_on": [
+          "google_project_service.compute"
+        ]
+      }
+    },
     "google_compute_router_nat": {
       "customer": {
         "name": "${var.vpc_name}-nat",
         "router": "${google_compute_router.customer.name}",
         "region": "${var.region}",
-        "nat_ip_allocate_option": "AUTO_ONLY",
-        "source_subnetwork_ip_ranges_to_nat": "ALL_SUBNETWORKS_ALL_IP_RANGES"
+        "nat_ip_allocate_option": "MANUAL_ONLY",
+        "source_subnetwork_ip_ranges_to_nat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
+        "nat_ips": [
+          "${google_compute_address.nat.self_link}"
+        ]
       }
     },
     "google_compute_firewall": {
@@ -192,6 +210,25 @@
           {
             "protocol": "all"
           }
+        ]
+      },
+      "ips_test": {
+        "//": "Module 4 (Use Case 3): the compromised host reaches the experimental PQC C2 simulator on the web server public IP through Cloud NAT. Intercepted by NSI first (the network firewall policy is evaluated before the classic VPC rules).",
+        "name": "${var.vpc_name}-allow-ips-test",
+        "network": "${google_compute_network.customer.name}",
+        "source_ranges": [
+          "${google_compute_address.nat.address}/32"
+        ],
+        "allow": [
+          {
+            "protocol": "tcp",
+            "ports": [
+              "${var.ips_test_port}"
+            ]
+          }
+        ],
+        "target_tags": [
+          "pqc-web-server"
         ]
       }
     },
@@ -317,6 +354,10 @@
         "zone": "${google_compute_instance.compromised.zone}",
         "internal_ip": "${google_compute_instance.compromised.network_interface[0].network_ip}"
       }
+    },
+    "nat_ip": {
+      "description": "Cloud NAT IP of the customer VPC (source address of the hosts' outbound traffic).",
+      "value": "${google_compute_address.nat.address}"
     }
   }
 }
