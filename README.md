@@ -21,7 +21,7 @@ Site-to-site IPsec VPNs face the same HNDL risk: their classical Diffie-Hellman 
 | 1 | **Outbound quantum-safe cipher translation** (SSL Forward Proxy) | Accepts classical TLS from a legacy client and upgrades the internet leg to NIST `ML-KEM` (`TLS 1.3 + X25519MLKEM768`). | [Module 2](#module-2-use-case-1-outbound-quantum-safe-cipher-translation) |
 | 2 | **Inbound quantum-safe cipher translation** (SSL Inbound Inspection) | Terminates `ML-KEM` TLS from modern browsers, inspects the payload with Cloud-Delivered Security Services, and bridges to a legacy classical-TLS server. | [Module 3](#module-3-use-case-2-inbound-quantum-safe-cipher-translation) |
 | 3 | **Unsanctioned / experimental PQC detection and prevention** | Blocks evasion attempts with experimental PQC (`FrodoKEM`, `BIKE`, `HQC`) on decrypted traffic (decryption profile) and on undecrypted traffic (IPS signatures 93487–93506). | [Module 4](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion) |
-| 4 | **Quantum-safe site-to-site IPsec VPN** | Protects IKEv2 keys with a Post-Quantum Preshared Key (RFC 8784) plus classical DH and multiple `ML-KEM` key exchanges (RFC 9242 / 9370), and blocks vulnerable PQC ciphers (`hqc-192`) at commit time. | [Module 5](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn) |
+| 4 | **Quantum-safe site-to-site IPsec VPN** | Protects IKEv2 keys with a Post-Quantum Preshared Key (RFC 8784) plus classical DH and multiple `ML-KEM` key exchanges (RFC 9242 / 9370), and blocks vulnerable PQC ciphers (`hqc-192`) at commit time. | [Module 5](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn-optional) (optional) |
 
 ### What you will learn
 
@@ -40,7 +40,7 @@ Site-to-site IPsec VPNs face the same HNDL risk: their classical Diffie-Hellman 
 | [Module 2](#module-2-use-case-1-outbound-quantum-safe-cipher-translation) | Use Case 1: outbound PQC cipher translation | ~20 min |
 | [Module 3](#module-3-use-case-2-inbound-quantum-safe-cipher-translation) | Use Case 2: inbound PQC cipher translation | ~20 min |
 | [Module 4](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion) | Use Case 3: detect and block experimental PQC | ~25 min |
-| [Module 5](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn) | Use Case 4: quantum-safe site-to-site IPsec VPN | ~30 min |
+| [Module 5](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn-optional) | Use Case 4: quantum-safe site-to-site IPsec VPN (optional) | ~30 min |
 | [Module 6](#module-6-wrap-up) | Wrap-up and clean-up | ~5 min |
 
 <details>
@@ -53,7 +53,7 @@ Site-to-site IPsec VPNs face the same HNDL risk: their classical Diffie-Hellman 
 * [Module 2: Use Case 1, Outbound Quantum-Safe Cipher Translation](#module-2-use-case-1-outbound-quantum-safe-cipher-translation)
 * [Module 3: Use Case 2, Inbound Quantum-Safe Cipher Translation](#module-3-use-case-2-inbound-quantum-safe-cipher-translation)
 * [Module 4: Use Case 3, Detect and Block Experimental PQC Evasion](#module-4-use-case-3-detect-and-block-experimental-pqc-evasion)
-* [Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn)
+* [Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN (optional)](#module-5-use-case-4-quantum-safe-site-to-site-ipsec-vpn-optional)
 * [Module 6: Wrap-up](#module-6-wrap-up)
 * [Appendix A: NGFW CLI quick reference](#appendix-a-ngfw-cli-quick-reference)
 * [Appendix B: Architecture](#appendix-b-architecture)
@@ -379,7 +379,7 @@ Open each certificate and confirm the flags. The private keys are stored **encry
 cat ~/google-cloud-nsi-pqc/keys/admin_password
 ```
 
-**2. 🔥 **NGFW web UI**: go to **Objects › Decryption › Decryption Profile** and click **Add**.
+**2. Create the profile.** 🔥 **NGFW web UI**: go to **Objects › Decryption › Decryption Profile** and click **Add**.
 <img src="images/2-3-1.png" width="100%">
 
 * **Name:** `Outbound-PQC-Profile`
@@ -832,7 +832,7 @@ The session is decrypted and inspected (it appears in **Monitor › Logs › Dec
 
 ---
 
-## Optional: Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN
+## Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN (optional)
 
 **Goal:** build a site-to-site IPsec VPN whose keys are protected against quantum attacks with a Post-Quantum Preshared Key (PQ PPK) and multiple `ML-KEM` key exchanges, and see the firewall refuse a vulnerable PQC cipher at commit time.
 **Time:** ~30 minutes.
@@ -864,6 +864,110 @@ Site-to-site IPsec tunnels that carry enterprise, data-center and hybrid-cloud t
 
 > [!NOTE]
 > Use Case 4 requires **PAN-OS 12.2.3 or later**; your lab firewall already runs it.
+
+### Shortcut: configure Tasks 5.1–5.6 from the CLI
+
+> [!TIP]
+> **Short on time?** You can skip the web UI steps in Tasks 5.1–5.6 and apply the same configuration from the CLI. ⌨️ **NGFW CLI**: connect with `ssh -i keys/panw_admin admin@<firewall-mgmt-ip>` and paste the commands below. Don't commit yet: continue with **Task 5.7**, where the first commit fails on purpose.
+
+```text
+configure
+set network profiles interface-management-profile pqc-vpn-ping ping yes
+set network interface loopback units loopback.10 ip 172.30.10.1/32
+set network interface loopback units loopback.11 ip 192.168.10.1/32
+set network interface loopback units loopback.11 interface-management-profile pqc-vpn-ping
+set network interface loopback units loopback.20 ip 172.30.20.1/32
+set network interface loopback units loopback.21 ip 192.168.20.1/32
+set network interface loopback units loopback.21 interface-management-profile pqc-vpn-ping
+set network interface tunnel units tunnel.10 ip 169.254.100.1/30
+set network interface tunnel units tunnel.10 interface-management-profile pqc-vpn-ping
+set network interface tunnel units tunnel.20 ip 169.254.100.2/30
+set network interface tunnel units tunnel.20 interface-management-profile pqc-vpn-ping
+
+set import network interface [ loopback.10 loopback.11 loopback.20 loopback.21 tunnel.10 tunnel.20 ]
+set zone vpn-site-a network layer3 [ loopback.10 loopback.11 tunnel.10 ]
+set zone vpn-site-b network layer3 [ loopback.20 loopback.21 tunnel.20 ]
+
+set network logical-router lr-site-a vrf default interface [ loopback.10 loopback.11 tunnel.10 ]
+set network logical-router lr-site-b vrf default interface [ loopback.20 loopback.21 tunnel.20 ]
+set network logical-router lr-site-a vrf default routing-table ip static-route to-site-b-ike nexthop next-lr lr-site-b
+set network logical-router lr-site-a vrf default routing-table ip static-route to-site-b-ike destination 172.30.20.1/32
+set network logical-router lr-site-a vrf default routing-table ip static-route to-site-b-ike metric 10
+set network logical-router lr-site-a vrf default routing-table ip static-route to-site-b-lan interface tunnel.10
+set network logical-router lr-site-a vrf default routing-table ip static-route to-site-b-lan nexthop ip-address 169.254.100.2
+set network logical-router lr-site-a vrf default routing-table ip static-route to-site-b-lan destination 192.168.20.1/32
+set network logical-router lr-site-a vrf default routing-table ip static-route to-site-b-lan metric 10
+
+set network logical-router lr-site-b vrf default routing-table ip static-route to-site-a-ike nexthop next-lr lr-site-a
+set network logical-router lr-site-b vrf default routing-table ip static-route to-site-a-ike destination 172.30.10.1/32
+set network logical-router lr-site-b vrf default routing-table ip static-route to-site-a-ike metric 10
+set network logical-router lr-site-b vrf default routing-table ip static-route to-site-a-lan interface tunnel.20
+set network logical-router lr-site-b vrf default routing-table ip static-route to-site-a-lan nexthop ip-address 169.254.100.1
+set network logical-router lr-site-b vrf default routing-table ip static-route to-site-a-lan destination 192.168.10.1/32
+set network logical-router lr-site-b vrf default routing-table ip static-route to-site-a-lan metric 10
+
+set network ike crypto-profiles ike-crypto-profiles pqc-ike-lab encryption aes-256-gcm
+set network ike crypto-profiles ike-crypto-profiles pqc-ike-lab hash non-auth
+set network ike crypto-profiles ike-crypto-profiles pqc-ike-lab dh-group group20
+set network ike crypto-profiles ike-crypto-profiles pqc-ike-lab lifetime hours 8
+set network ike crypto-profiles ike-crypto-profiles pqc-ike-lab ake ake-1 ml-kem-768
+set network ike crypto-profiles ike-crypto-profiles pqc-ike-lab ake ake-2 hqc-192
+
+set network ike crypto-profiles ipsec-crypto-profiles pqc-ipsec-lab esp encryption aes-256-gcm
+set network ike crypto-profiles ipsec-crypto-profiles pqc-ipsec-lab esp authentication none
+set network ike crypto-profiles ipsec-crypto-profiles pqc-ipsec-lab dh-group group20
+set network ike crypto-profiles ipsec-crypto-profiles pqc-ipsec-lab lifetime hours 1
+set network ike crypto-profiles ipsec-crypto-profiles pqc-ipsec-lab ake ake-1 ml-kem-768
+
+set network ike gateway gw-site-a authentication pre-shared-key key PQC_Lab_Auth_PSK_2026!
+set network ike gateway gw-site-a protocol version ikev2
+set network ike gateway gw-site-a protocol ikev2 ike-crypto-profile pqc-ike-lab
+set network ike gateway gw-site-a protocol ikev2 dpd enable yes
+set network ike gateway gw-site-a protocol ikev2 ikev2-fragment enable yes
+set network ike gateway gw-site-a protocol ikev2 pq-kem enable yes
+set network ike gateway gw-site-a protocol ikev2 pq-kem block-vulnerable-cipher yes
+set network ike gateway gw-site-a protocol ikev2 pq-ppk negotiation-mode mandatory
+set network ike gateway gw-site-a protocol ikev2 pq-ppk keys ppk-1 key 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+set network ike gateway gw-site-a protocol ikev2 pq-ppk keys ppk-1 enabled yes
+set network ike gateway gw-site-a protocol ikev2 pq-ppk enabled yes
+set network ike gateway gw-site-a local-address interface loopback.10
+set network ike gateway gw-site-a local-address ip 172.30.10.1/32
+set network ike gateway gw-site-a peer-address ip 172.30.20.1
+
+set network ike gateway gw-site-b authentication pre-shared-key key PQC_Lab_Auth_PSK_2026!
+set network ike gateway gw-site-b protocol version ikev2
+set network ike gateway gw-site-b protocol ikev2 ike-crypto-profile pqc-ike-lab
+set network ike gateway gw-site-b protocol ikev2 dpd enable yes
+set network ike gateway gw-site-b protocol ikev2 ikev2-fragment enable yes
+set network ike gateway gw-site-b protocol ikev2 pq-kem enable yes
+set network ike gateway gw-site-b protocol ikev2 pq-kem block-vulnerable-cipher yes
+set network ike gateway gw-site-b protocol ikev2 pq-ppk negotiation-mode mandatory
+set network ike gateway gw-site-b protocol ikev2 pq-ppk keys ppk-1 key 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+set network ike gateway gw-site-b protocol ikev2 pq-ppk keys ppk-1 enabled yes
+set network ike gateway gw-site-b protocol ikev2 pq-ppk enabled yes
+set network ike gateway gw-site-b local-address interface loopback.20
+set network ike gateway gw-site-b local-address ip 172.30.20.1/32
+set network ike gateway gw-site-b peer-address ip 172.30.10.1
+
+set network tunnel ipsec tunnel-site-a auto-key ipsec-crypto-profile pqc-ipsec-lab
+set network tunnel ipsec tunnel-site-a auto-key ike-gateway gw-site-a
+set network tunnel ipsec tunnel-site-a tunnel-interface tunnel.10
+set network tunnel ipsec tunnel-site-a anti-replay yes
+
+set network tunnel ipsec tunnel-site-b auto-key ipsec-crypto-profile pqc-ipsec-lab
+set network tunnel ipsec tunnel-site-b auto-key ike-gateway gw-site-b
+set network tunnel ipsec tunnel-site-b tunnel-interface tunnel.20
+set network tunnel ipsec tunnel-site-b anti-replay yes
+
+set rulebase security rules pqc-vpn-lab-allow from [ vpn-site-a vpn-site-b ]
+set rulebase security rules pqc-vpn-lab-allow to [ vpn-site-a vpn-site-b ]
+set rulebase security rules pqc-vpn-lab-allow source any
+set rulebase security rules pqc-vpn-lab-allow destination any
+set rulebase security rules pqc-vpn-lab-allow application any
+set rulebase security rules pqc-vpn-lab-allow service any
+set rulebase security rules pqc-vpn-lab-allow action allow
+set rulebase security rules pqc-vpn-lab-allow log-end yes
+```
 
 ### Task 5.1: Create the interface management profile, loopbacks and tunnel interfaces
 
