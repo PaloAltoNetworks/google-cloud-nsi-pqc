@@ -386,7 +386,9 @@ cat ~/google-cloud-nsi-pqc/keys/admin_password
   * ☑ **Block sessions with unsupported versions**
   * ☑ **Block sessions with unsupported cipher suites**
   * ☑ **Automatically Fetch Intermediate Certificates** 
+
 <img src="images/2-3-2.png" width="100%">
+
 * **SSL Decryption › SSL Protocol Settings** tab:
   * **Min Version:** `TLSv1.2` · **Max Version:** `Max`
   * **Key Exchange Algorithms › Classical:** keep `ECDHE`, `RSA`, `DHE` enabled
@@ -395,9 +397,12 @@ cat ~/google-cloud-nsi-pqc/keys/admin_password
     * ☐ **PQC-Experimental**: leave **unchecked** (this matters in Module 4)
   * **Preferred Session Settings:**
     * ☑ **Post-Quantum SSL preferred for Server-side session**: prefer `ML-KEM` on the NGFW-to-internet leg
-    * ☐ **Post-Quantum SSL preferred for Client-side session**: optional
+    * ☑ **Post-Quantum SSL preferred for Client-side session**
 * Click **OK**.
+
 <img src="images/2-3-3.png" width="100%">
+
+
 ### Task 2.4: Create the outbound decryption rule
 
 🔥 **NGFW web UI**: go to **Policies › Decryption** and click **Add**.
@@ -523,7 +528,9 @@ cloudshell download keys/ngfw-inbound-cert.p12
 * **SSL Decryption › SSL Inbound Inspection** tab:
   * ☑ **Block sessions with unsupported versions**
   * ☑ **Block sessions with unsupported cipher suites**
+
   <img src="images/3-3-1.png" width="100%">
+
 * **SSL Decryption › SSL Protocol Settings** tab:
   * **Min Version:** `TLSv1.2` · **Max Version:** `Max`
   * **Key Exchange Algorithms › Classical:** keep `ECDHE`, `RSA`, `DHE` enabled
@@ -531,7 +538,9 @@ cloudshell download keys/ngfw-inbound-cert.p12
   * **Preferred Session Settings:**
     * ☑ **Post-Quantum SSL preferred for Client-side session**: negotiate `ML-KEM` with external clients
     * ☐ **Post-Quantum SSL preferred for Server-side session**: leave **unchecked** (the backend is classical)
+
     <img src="images/3-3-2.png" width="100%">
+
 * Click **OK**.
 
 ### Task 3.4: Create the inbound decryption rule
@@ -551,7 +560,9 @@ cloudshell download keys/ngfw-inbound-cert.p12
 
 
 <img src="images/3-3-3.png" width="100%">
+
 <img src="images/3-3-4.png" width="100%">
+
 <img src="images/3-3-5.png" width="100%">
 
 Click **OK**, then **Commit**. The security rule `data-allow` already permits the traffic.
@@ -596,8 +607,7 @@ sudo grep -v 'tls=-' /var/log/nginx/tls_debug.log | tail -n 5
 ### ✅ Checkpoint: Module 3
 
 - [ ] Before the rule, the browser showed a classical key exchange; after it, `X25519MLKEM768`
-- [ ] `pqc-check` reports `PQC Active : true`, while the nginx log shows a classical curve
-- [ ] `ssl_pqc_session_cnt` increases
+- [ ] The NGFW logs shows the internet facing leg is quantum-safe (`X25519MLKEM768`); the legacy server needed no change
 
 > **What just happened?** The firewall used the server's own certificate and key (`Lab-Inbound-Nginx-Cert`) to terminate the external session with `ML-KEM` (*Post-Quantum preferred for Client-side session*), inspected the cleartext with the `data-allow` security profiles, and re-encrypted to nginx with the classical curves it supports. The internet-facing leg is quantum-safe; the legacy server needed no change.
 
