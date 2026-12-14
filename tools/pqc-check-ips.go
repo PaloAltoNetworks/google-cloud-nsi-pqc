@@ -27,15 +27,16 @@ import (
 )
 
 // Legacy OQS-OpenSSL 1.1.1 (NIST round 3) code points that map to a ThreatVault signature.
+// Which signature of the range fires (and how many entries are logged) depends on the content
+// version, so the output does not promise a specific Threat ID per handshake.
 var ipsTests = []struct {
 	group uint16
 	name  string
-	sig   string
 }{
-	{0x0200, "frodo640aes", "93488 Use of Post Quantum Cyphers FrodoKEM detected"},
-	{0x2F80, "x25519_frodo640aes", "93496 Use of hybrid Classical and Post Quantum Cyphers ECDH and FrodoKEM detected"},
-	{0x022C, "hqc128", "93489 Use of Post Quantum Cyphers HQC detected"},
-	{0x2F3A, "p256_kyber512", "93490 Use of hybrid Classical and Post Quantum Cyphers ECDH and Crystals-Kyber detected"},
+	{0x0200, "frodo640aes"},
+	{0x2F80, "x25519_frodo640aes"},
+	{0x022C, "hqc128"},
+	{0x2F3A, "p256_kyber512"},
 }
 
 const ipsKeyShareLen = 64 // small share: the whole ClientHello fits in one TCP packet
@@ -177,7 +178,7 @@ func runIPSSignatureTest(target string) {
 		switch {
 		case hdr[0] == 0x16:
 			if g, ok := serverHelloGroup(body); ok {
-				fmt.Printf("NEGOTIATED 0x%04x  => expected IPS signature: %s\n", g, t.sig)
+				fmt.Printf("NEGOTIATED 0x%04x  => experimental PQC handshake (alerted by the IPS PQC signatures if inspected)\n", g)
 				negotiated++
 			} else {
 				fmt.Printf("SERVER HELLO WITHOUT key_share\n")
@@ -195,7 +196,7 @@ func runIPSSignatureTest(target string) {
 	fmt.Printf("\nResult             : %d negotiated, %d blocked (of %d)\n", negotiated, reset+dropped, n)
 	switch {
 	case negotiated > 0:
-		fmt.Printf("Interpretation     : experimental PQC was negotiated in cleartext - check Monitor > Logs > Threat for the signatures above\n")
+		fmt.Printf("Interpretation     : experimental PQC was negotiated in cleartext - check Monitor > Logs > Threat for \"Post Quantum Cyphers\" alerts\n")
 	case dropped == n:
 		fmt.Printf("Interpretation     : the firewall decrypted the sessions and did not let any experimental PQC handshake complete - check Monitor > Logs > Decryption\n")
 	case reset == n:

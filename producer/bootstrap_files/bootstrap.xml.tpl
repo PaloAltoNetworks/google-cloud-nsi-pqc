@@ -7,12 +7,12 @@
     * one loopback per zone = that zone's internal LB forwarding-rule IP (answers the LB
       HTTPS health check; the IPs are statically assigned: subnet_cidr_data host .11, .12 ...)
     * ethernet1/1 (single-arm NSI / GENEVE dataplane), logical router + default route
-    * zones, address objects, security rules, lab vulnerability profile, update schedule
+    * zones, address objects, security rules, lab vulnerability profile (defined, not attached), update schedule
 
   NOT rendered (on purpose):
     * certificates / ssl-decrypt - a plain PEM key in bootstrap.xml breaks every commit;
       02-configure-ngfw.sh imports them over the XML API after the firewall is up.
-    * decryption rules / PQC decryption profiles / PQC signature exceptions / PQC IPsec VPN -
+    * decryption rules / PQC decryption profiles / vulnerability profile on data-allow / PQC IPsec VPN -
       the students build them in the lab (README.md, Modules 2-5).
 -->
 <config version="11.2.0" urldb="paloaltonetworks">
@@ -230,7 +230,7 @@
           <profiles>
             <vulnerability>
               <entry name="lab-vulnerability-protection">
-                <description>PQC lab: alerts on every severity incl. informational (PQC signatures 93487-93506 are informational, Use Case 3).</description>
+                <description>PQC lab: alerts on every severity incl. informational (PQC signatures 93487-93506 are informational). Not attached at boot: students attach it to data-allow in Use Case 3, Task 4.2.</description>
                 <rules>
                   <entry name="all-severities">
                     <action>
@@ -321,9 +321,6 @@
                       <spyware>
                         <member>default</member>
                       </spyware>
-                      <vulnerability>
-                        <member>lab-vulnerability-protection</member>
-                      </vulnerability>
                     </profiles>
                   </profile-setting>
                   <log-start>no</log-start>
