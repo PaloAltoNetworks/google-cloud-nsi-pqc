@@ -666,6 +666,8 @@ Stop               : Ctrl+C
 
 🔥 **NGFW web UI**: go to **Objects › Addresses** and click **Add**: **Name** `c2-simulator`, **Type** `IP Netmask`, value `<pqc-web-server-public-ip>`. Click **OK**.
 
+<img src="images/4-1-1.png" width="100%">
+
 Go to **Policies › Decryption** and click **Add**:
 
 | Tab | Setting | Value |
@@ -677,7 +679,16 @@ Go to **Policies › Decryption** and click **Add**:
 | Options | **Action** | `No Decrypt` |
 | Options › Log Settings | ☑ **Log Successful SSL Handshake** · ☑ **Log Unsuccessful SSL Handshake** | |
 
+<img src="images/4-1-2.png" width="100%">
+
+<img src="images/4-1-3.png" width="100%">
+
+<img src="images/4-1-4.png" width="100%">
+
 Click **OK**. Select the rule and use **Move › Move Top** so it is evaluated **before** `Outbound-PQC-Forward-Proxy`. Then **Commit**.
+
+
+<img src="images/4-1-5.png" width="100%">
 
 **3. Run the attack.** 🐧 **pqc-compromised-host**:
 
@@ -717,6 +728,8 @@ ThreatVault has signatures for the experimental PQC groups of OQS-based toolkits
 
 **2. Attach it to the security rule.** Go to **Policies › Security** and open `data-allow`. On the **Actions** tab, under **Profile Setting**, set **Vulnerability Protection** to `lab-vulnerability-protection`. Keep **Antivirus** and **Anti-Spyware** as they are. Click **OK**, then **Commit**.
 
+<img src="images/4-2-2.png" width="100%">
+
 **3. Run the attack again.** 🐧 **pqc-compromised-host**:
 
 ```bash
@@ -736,6 +749,8 @@ Result             : 4 negotiated, 0 blocked (of 4)
 
 🔥 **NGFW web UI**: go to **Monitor › Logs › Threat** and filter with `( addr.src in 20.0.1.3 ) and ( port.dst eq 8443 )`. You now see `vulnerability` entries for rule `data-allow` with action **`alert`**, raised by the PQC signatures: their names start with **Use of … Post Quantum Cyphers … detected** and their Threat IDs are in the range `93487`–`93506`.
 
+<img src="images/4-2-1.png" width="100%">
+
 > [!NOTE]
 > The number of entries and which signatures fire don't have to match the four handshakes one by one: several experimental groups can be reported under the same signature (for example the `FrodoKEM` and hybrid ECDH signatures). What matters is that experimental PQC is detected without decryption. You may also see the same handshakes again from the Cloud NAT IP to `20.0.1.2:8443`: that's the same connection inspected again when it enters the customer VPC towards the web server.
 
@@ -745,7 +760,11 @@ The firewall now **sees** the experimental PQC even though it does **not** decry
 
 Now let the decryption profile enforce the policy. Leave the vulnerability profile from Task 4.2 attached.
 
-🔥 **NGFW web UI**: go to **Policies › Decryption**, select `No-Decrypt-C2-Simulator` and click **Disable**. Then **Commit**. The C2 traffic now matches `Outbound-PQC-Forward-Proxy` (Module 2) and its profile `Outbound-PQC-Profile`, which has:
+🔥 **NGFW web UI**: go to **Policies › Decryption**, select `No-Decrypt-C2-Simulator` and click **Disable**. Then **Commit**. 
+
+<img src="images/4-3-1.png" width="100%">
+
+The C2 traffic now matches `Outbound-PQC-Forward-Proxy` (Module 2) and its profile `Outbound-PQC-Profile`, which has:
 
 * **PQC-Standard** ☑ and **PQC-Experimental** ☐ (`FrodoKEM`, `BIKE`, `HQC`, round-3 `Kyber` not allowed)
 * **Block sessions with unsupported cipher suites** ☑
@@ -775,7 +794,10 @@ Each attempt waits about 10 seconds before it is reported as blocked.
 * **Monitor › Logs › Threat** shows **no** new *Post Quantum Cyphers* alerts from `20.0.1.3`: no experimental PQC handshake reached the compromised host. Entries from the Cloud NAT IP to `20.0.1.2:8443` can still appear; they belong to the firewall's own server-side connection to the C2 server.
 * The simulator tab may still show some lines: as a forward proxy, the firewall opens its own server-side connection to the C2 server (for example `ClientHello key_share 0x11ec ... (X25519MLKEM768 - firewall server-side leg)`). Whatever happens on that leg, no experimental PQC handshake reaches the compromised host.
 
-When you are done, stop the simulator in the second Cloud Shell tab with **Ctrl+C**.
+  <img src="images/4-3-1.png" width="100%">
+
+
+⚠️ When you are done, stop the simulator in the second Cloud Shell tab with **Ctrl+C**.
 
 ### Task 4.4: Side by side, sanctioned NIST PQC still works
 
@@ -810,7 +832,7 @@ The session is decrypted and inspected (it appears in **Monitor › Logs › Dec
 
 ---
 
-## Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN
+## Optional: Module 5: Use Case 4, Quantum-Safe Site-to-Site IPsec VPN
 
 **Goal:** build a site-to-site IPsec VPN whose keys are protected against quantum attacks with a Post-Quantum Preshared Key (PQ PPK) and multiple `ML-KEM` key exchanges, and see the firewall refuse a vulnerable PQC cipher at commit time.
 **Time:** ~30 minutes.
