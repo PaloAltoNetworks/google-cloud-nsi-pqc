@@ -230,11 +230,11 @@
           <profiles>
             <vulnerability>
               <entry name="lab-vulnerability-protection">
-                <description>PQC lab: covers every severity incl. informational (PQC signatures 93487-93506 are informational). Add the PQC exceptions in Use Case 3.</description>
+                <description>PQC lab: alerts on every severity incl. informational (PQC signatures 93487-93506 are informational, Use Case 3).</description>
                 <rules>
                   <entry name="all-severities">
                     <action>
-                      <default/>
+                      <alert/>
                     </action>
                     <vendor-id>
                       <member>any</member>

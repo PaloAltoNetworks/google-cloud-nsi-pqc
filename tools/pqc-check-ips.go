@@ -134,9 +134,14 @@ func runIPSSignatureTest(target string) {
 
 	fmt.Printf("Mode               : IPS SIGNATURE TEST (legacy OQS code points, one key_share per connection)\n")
 	fmt.Printf("Target             : %s (%s)\n", target, addr)
-	fmt.Printf("Note               : the target must run 'pqc-check --ips-test-server %s' and the traffic must NOT be decrypted\n\n", port)
+	fmt.Printf("Note               : the target must run 'pqc-check --ips-test-server %s'\n\n", port)
 
-	negotiated, blocked := 0, 0
+	// The C2 simulator always answers with a ServerHello and never sends a TLS alert. So:
+	// - reset / close before any answer  -> IPS action (e.g. Vulnerability Protection reset-both)
+	// - no answer at all (read timeout)  -> the firewall decrypted the session and never completed
+	//                                       the experimental PQC handshake (decryption policy)
+	// - TLS alert                        -> handshake refused by the firewall decryption policy
+	negotiated, reset, dropped := 0, 0, 0
 	for i, t := range ipsTests {
 		if i > 0 {
 			time.Sleep(2 * time.Second)
@@ -145,21 +150,25 @@ func runIPSSignatureTest(target string) {
 		conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 		if err != nil {
 			fmt.Printf("TCP CONNECT FAILED (%v)\n", err)
-			blocked++
 			continue
 		}
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 		if _, err = conn.Write(buildClientHello(u.Hostname(), t.group, ipsKeyShareLen)); err != nil {
 			fmt.Printf("BLOCKED / WRITE FAILED (%v)\n", err)
 			conn.Close()
-			blocked++
+			reset++
 			continue
 		}
 		hdr := make([]byte, 5)
 		if _, err = io.ReadFull(conn, hdr); err != nil {
-			fmt.Printf("BLOCKED / RESET BY FIREWALL (%v)\n", err)
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				fmt.Printf("BLOCKED / NO SERVER HELLO (handshake not completed by the firewall decryption policy)\n")
+				dropped++
+			} else {
+				fmt.Printf("BLOCKED / RESET BY FIREWALL (%v)\n", err)
+				reset++
+			}
 			conn.Close()
-			blocked++
 			continue
 		}
 		body := make([]byte, binary.BigEndian.Uint16(hdr[3:5]))
@@ -174,19 +183,42 @@ func runIPSSignatureTest(target string) {
 				fmt.Printf("SERVER HELLO WITHOUT key_share\n")
 			}
 		case hdr[0] == 0x15 && len(body) >= 2:
-			fmt.Printf("TLS ALERT (level %d, code %d) - is the target running --ips-test-server?\n", body[0], body[1])
+			fmt.Printf("BLOCKED BY TLS ALERT (level %d, code %d %s) - handshake refused by the firewall decryption policy\n",
+				body[0], body[1], alertName(body[1]))
+			dropped++
 		default:
 			fmt.Printf("UNEXPECTED RECORD 0x%02x\n", hdr[0])
 		}
 	}
 
-	fmt.Printf("\nResult             : %d negotiated, %d blocked/reset (of %d)\n", negotiated, blocked, len(ipsTests))
+	n := len(ipsTests)
+	fmt.Printf("\nResult             : %d negotiated, %d blocked (of %d)\n", negotiated, reset+dropped, n)
 	switch {
-	case blocked == len(ipsTests):
-		fmt.Printf("Interpretation     : all experimental PQC handshakes were blocked (e.g. Vulnerability Protection action reset-both)\n")
 	case negotiated > 0:
 		fmt.Printf("Interpretation     : experimental PQC was negotiated in cleartext - check Monitor > Logs > Threat for the signatures above\n")
+	case dropped == n:
+		fmt.Printf("Interpretation     : the firewall decrypted the sessions and did not let any experimental PQC handshake complete - check Monitor > Logs > Decryption\n")
+	case reset == n:
+		fmt.Printf("Interpretation     : all experimental PQC handshakes were reset (e.g. Vulnerability Protection action reset-both) - check Monitor > Logs > Threat\n")
+	case reset+dropped == n:
+		fmt.Printf("Interpretation     : all experimental PQC handshakes were blocked by the firewall - check Monitor > Logs > Decryption and Threat\n")
 	}
+}
+
+func alertName(code byte) string {
+	switch code {
+	case 40:
+		return "handshake_failure"
+	case 47:
+		return "illegal_parameter"
+	case 70:
+		return "protocol_version"
+	case 71:
+		return "insufficient_security"
+	case 80:
+		return "internal_error"
+	}
+	return "alert"
 }
 
 // runIPSTestServer simulates an attacker's C2 endpoint that accepts experimental PQC: it answers
@@ -279,6 +311,13 @@ func serveOne(c net.Conn) {
 	_, _ = c.Write(rec)
 
 	name := "experimental PQC"
+	switch group {
+	case 0x11EC:
+		// The firewall decrypted the session and opened its own server-side leg with NIST ML-KEM.
+		name = "X25519MLKEM768 - firewall server-side leg"
+	case 0x001D, 0x0017:
+		name = "classical"
+	}
 	for _, t := range ipsTests {
 		if t.group == group {
 			name = t.name
