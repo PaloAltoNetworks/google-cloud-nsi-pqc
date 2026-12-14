@@ -62,6 +62,24 @@ ssh_vm() {  # ssh_vm <vm> <zone> <command>
   gcloud compute ssh "$1" --zone "$2" --project "$CONSUMER_PROJECT" --tunnel-through-iap --quiet \
     --command "$3" -- -o ConnectTimeout=30 -o StrictHostKeyChecking=no 2>&1
 }
+# scp_vm <zone> <src>... <dst>: gcloud compute scp over IAP, up to SCP_TRIES attempts (an IAP
+# tunnel can time out once). The real gcloud error of the last attempt is kept in $SCP_ERR.
+SCP_TRIES="${SCP_TRIES:-3}"
+SCP_ERR=""
+scp_vm() {
+  local z="$1" n=1
+  shift
+  while :; do
+    if SCP_ERR="$(gcloud compute scp "$@" --zone "$z" --project "$CONSUMER_PROJECT" \
+                  --tunnel-through-iap --quiet --strict-host-key-checking=no 2>&1)"; then
+      return 0
+    fi
+    [ "$n" -ge "$SCP_TRIES" ] && return 1
+    note "copy attempt $n/$SCP_TRIES failed - retrying in 10 s"
+    n=$((n + 1)); sleep 10
+  done
+}
+show_err() { printf '%s\n' "$SCP_ERR" | grep -v '^\s*$' | tail -4 | sed 's/^/           /'; }
 
 # Remote script, copied to the VM and run there: remote.sh install|remove
 cat >"$W/pqc-trust-ca.sh" <<EOF
@@ -90,9 +108,9 @@ for vm in "${VMS[@]}"; do
   [ -n "$z" ] || { bad "$vm not found in $CONSUMER_PROJECT"; continue; }
   files=("$W/pqc-trust-ca.sh")
   [ "$REMOVE" = 0 ] && files+=("$CA_FILE")
-  if ! gcloud compute scp "${files[@]}" "$vm:/tmp/" --zone "$z" --project "$CONSUMER_PROJECT" \
-       --tunnel-through-iap --quiet >/dev/null 2>&1; then
-    bad "$vm: copy over IAP SSH failed (VM booting? IAP firewall rule? roles/iap.tunnelResourceAccessor?)"
+  if ! scp_vm "$z" "${files[@]}" "$vm:/tmp/"; then
+    bad "$vm: copy over IAP SSH failed after $SCP_TRIES attempts:"
+    show_err
     continue
   fi
   if [ "$REMOVE" = 1 ]; then
@@ -112,12 +130,12 @@ for vm in "${VMS[@]}"; do
   note "$vm: $(printf '%s\n' "$out" | grep '^OpenSSL' | head -1) (classical client - no native PQC)"
 
   if [ "$vm" = "pqc-web-server" ]; then
-    if gcloud compute scp "$vm:/tmp/ngfw-inbound-cert.p12" "$ROOT/keys/ngfw-inbound-cert.p12" --zone "$z" \
-         --project "$CONSUMER_PROJECT" --tunnel-through-iap --quiet >/dev/null 2>&1; then
+    if scp_vm "$z" "$vm:/tmp/ngfw-inbound-cert.p12" "$ROOT/keys/ngfw-inbound-cert.p12"; then
       ok "$vm: copied /tmp/ngfw-inbound-cert.p12 to keys/ngfw-inbound-cert.p12 (Use Case 2, passphrase Pal0Alt0Lab!)"
       [ -n "${CLOUD_SHELL:-}" ] && note "download it to your laptop: cloudshell download keys/ngfw-inbound-cert.p12"
     else
-      note "$vm: /tmp/ngfw-inbound-cert.p12 not available yet (startup script still running?)"
+      note "$vm: could not copy /tmp/ngfw-inbound-cert.p12 (startup script still running?):"
+      show_err
     fi
   fi
 done

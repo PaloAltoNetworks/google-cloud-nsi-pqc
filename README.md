@@ -577,8 +577,11 @@ Click **OK**, then **Commit**. The security rule `data-allow` already permits th
 🐧 **pqc-web-server**: the backend log shows what nginx actually negotiated:
 
 ```bash
-sudo tail -n 5 /var/log/nginx/tls_debug.log
+sudo grep -v 'tls=-' /var/log/nginx/tls_debug.log | tail -n 5
 ```
+
+> [!NOTE]
+> The web server has a public IP, so internet scanners also show up in this log, usually as lines with `tls=-` (plain HTTP or malformed requests on port 80). `grep -v 'tls=-'` keeps only HTTPS requests. If it prints nothing, your browser hasn't reached nginx over HTTPS yet; check Task 3.5.
 
 **Expected output** (the curve is classical):
 
@@ -586,13 +589,9 @@ sudo tail -n 5 /var/log/nginx/tls_debug.log
 <client-ip> - [..] "GET / HTTP/1.1" 200 tls=TLSv1.3 cipher=TLS_AES_256_GCM_SHA384 curve=X25519
 ```
 
-⌨️ **NGFW CLI**: the PQC session counter increases with every translated session:
-
-```text
-show counter global name ssl_pqc_session_cnt
-```
-
 🔥 **NGFW web UI**: in **Monitor › Logs › Decryption**, the `Inbound-PQC-Inspection` entries show **client side `X25519MLKEM768`** translated to **server side classical ECDHE**.
+
+<img src="images/3-6-1.png" width="100%">
 
 ### ✅ Checkpoint: Module 3
 
@@ -1094,6 +1093,7 @@ When you are finished, clean up the environment: [Appendix D](#appendix-d-clean-
 | `pqc-check: command not found` | On the host, run `sudo get-pqc-check`. |
 | nginx not running on `pqc-web-server` | On the host, run `sudo google_metadata_script_runner startup` and wait a minute. |
 | `curl`: *certificate verify failed* after enabling decryption | Run `./03-trust-ca.sh` again, and check that the decryption rule uses Forward Trust `ngfw-forward-trust`. |
+| `Cloud Logging Client Error … certificate signed by unknown authority` in a host's system log | Expected after Module 2: the firewall decrypts the host's traffic to Google APIs, and this Google agent doesn't use the system trust store. It doesn't affect the lab. In production, exclude `*.googleapis.com` from decryption with a **No Decrypt** rule. |
 | Module 2: still `kex=X25519` | Check that the rule matched (**Monitor › Logs › Decryption**), that the profile has **PQC-Standard** and **PQ preferred for server side**, and that you committed. |
 | Module 3: browser still classical / connection reset | Clear the exclusion cache (Task 3.4 tip); check that the certificate `Lab-Inbound-Nginx-Cert` includes its key. |
 | Module 4: baseline already blocked | `No-Decrypt-OQS` must be **above** `Outbound-PQC-Forward-Proxy`, and the PQC signature exceptions must not be enabled yet. |
