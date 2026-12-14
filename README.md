@@ -249,7 +249,7 @@ The lab environment is ready.
 **1. Log in to the firewall.** 🖥️ **Cloud Shell**: show the admin password, then 🔥 open `https://<firewall-mgmt-ip>` and log in as `admin`:
 
 ```bash
-cat keys/admin_password
+cat ~/google-cloud-nsi-pqc/keys/admin_password
 ```
 
 🔥 **NGFW web UI**: review what is already configured:
@@ -285,7 +285,9 @@ OpenSSL 3.0.x ...
     ssl_ecdh_curve X25519:prime256v1:secp384r1;
 ```
 
-nginx offers **classical curves only** (no ML-KEM) and logs every handshake to `/var/log/nginx/tls_debug.log` (`tls=… cipher=… curve=…`). Its self-signed certificate (`CN=pqc-test.lab.local`, SANs include the public IP) is exported as `/tmp/ngfw-inbound-cert.p12`, passphrase `Pal0Alt0Lab!`. Type `exit` to leave.
+nginx offers **classical curves only** (no ML-KEM) and logs every handshake to `/var/log/nginx/tls_debug.log` (`tls=… cipher=… curve=…`). Its self-signed certificate (`CN=pqc-test.lab.local`, SANs include the public IP) is exported as `/tmp/ngfw-inbound-cert.p12`, passphrase `Pal0Alt0Lab!`. 
+
+**Type `exit` to leave.**
 
 **3. Explore Host 2 (compromised host).** 🖥️ **Cloud Shell**: 
 ```bash
@@ -309,7 +311,7 @@ which pqc-check                                             # /usr/local/bin/pqc
 | **Strict standard PQC** | `pqc-check --strict-pqc-only https://<target>` | *Only* NIST `ML-KEM` groups, no classical fallback |
 | **Experimental PQC** | `pqc-check --experimental-pqc-only https://<target>` | *Only* experimental OQS algorithms (`FrodoKEM`, `BIKE`, `HQC`), on both OQS code points `0xfe13..0xfe33` and PAN-OS ThreatVault code points `0x0200..0x2f80`. This simulates an attacker trying to evade inspection. |
 
-Keep this SSH session open for Module 4.
+Keep this SSH session open for Module 2.
 
 ### ✅ Checkpoint: Module 1
 
@@ -336,7 +338,7 @@ pqc-web-server (curl, OpenSSL 3.0)  --TLS 1.3 / X25519 (classical)-->  NGFW  --T
 
 ### Task 2.1: Baseline, a classical client without decryption
 
-🐧 **pqc-web-server**: the system `curl` has no PQC support. Ask Cloudflare's trace endpoint which key exchange it negotiated:
+On 🐧 **pqc-web-server**: the system `curl` has no PQC support. Ask Cloudflare's trace endpoint which key exchange it negotiated:
 
 ```bash
 curl -s https://cloudflare.com/cdn-cgi/trace | grep -E "tls=|kex="
@@ -364,19 +366,27 @@ The traffic already flows through the firewall (NSI intercept), but it is not de
 Open each certificate and confirm the flags. The private keys are stored **encrypted** on the firewall.
 
 > [!TIP]
-> *(Optional, for learning)* You can **Generate** your own CA instead (for example `ECDSA 384` / `sha384`, CNSA 1.0) and mark it as Forward Trust. You then have to install its certificate on the hosts too (`/usr/local/share/ca-certificates/` + `sudo update-ca-certificates`), otherwise `curl` fails with `certificate verify failed`.
+> *(Optional, for learning)* You can **Generate** your own CA instead (for example `ECDSA 384` / `sha384`, CNSA 1.0) and mark it as Forward Trust. You then have to install its certificate on the hosts too (`/usr/local/share/ca-certificates/` + `sudo update-ca-certificates`), otherwise `curl` fails with `certificate verify failed`. This has been done by the script `./03-trust-ca.sh` in task 1.5
 
 ### Task 2.3: Create the outbound PQC decryption profile
 
-🔥 **NGFW web UI**: go to **Objects › Decryption › Decryption Profile** and click **Add**.
+**1. Log in to the firewall.** 🖥️ **Cloud Shell**: show the admin password, then 🔥 open `https://<firewall-mgmt-ip>` and log in as `admin`:
 
-* **Name:** `Outbound-PQC-Translation-Profile`
+```bash
+cat ~/google-cloud-nsi-pqc/keys/admin_password
+```
+
+**2. 🔥 **NGFW web UI**: go to **Objects › Decryption › Decryption Profile** and click **Add**.
+<img src="images/2-3-1.png" width="100%">
+
+* **Name:** `Outbound-PQC-Profile`
 * **SSL Decryption › SSL Forward Proxy** tab:
   * ☑ **Block sessions with expired certificates**
   * ☑ **Block sessions with untrusted issuers**
   * ☑ **Block sessions with unsupported versions**
   * ☑ **Block sessions with unsupported cipher suites**
-  * ☑ **Automatically Fetch Intermediate Certificates** (AIA fetching)
+  * ☑ **Automatically Fetch Intermediate Certificates** 
+<img src="images/2-3-2.png" width="100%">
 * **SSL Decryption › SSL Protocol Settings** tab:
   * **Min Version:** `TLSv1.2` · **Max Version:** `Max`
   * **Key Exchange Algorithms › Classical:** keep `ECDHE`, `RSA`, `DHE` enabled
@@ -387,7 +397,7 @@ Open each certificate and confirm the flags. The private keys are stored **encry
     * ☑ **Post-Quantum SSL preferred for Server-side session**: prefer `ML-KEM` on the NGFW-to-internet leg
     * ☐ **Post-Quantum SSL preferred for Client-side session**: optional
 * Click **OK**.
-
+<img src="images/2-3-3.png" width="100%">
 ### Task 2.4: Create the outbound decryption rule
 
 🔥 **NGFW web UI**: go to **Policies › Decryption** and click **Add**.
@@ -399,8 +409,13 @@ Open each certificate and confirm the flags. The private keys are stored **encry
 | Destination | **Destination Zone** / **Destination Address** | `data` / `any` |
 | Service/URL Category | **Service** | `any`. This also covers the OQS test ports `6002-6061` used in Module 4. |
 | Options | **Action** / **Type** | `Decrypt` / `SSL Forward Proxy` |
-| Options | **Decryption Profile** | `Outbound-PQC-Translation-Profile` |
+| Options | **Decryption Profile** | `Outbound-PQC-Profile` |
 | Options › Log Settings | ☑ **Log Successful SSL Handshake** · ☑ **Log Unsuccessful SSL Handshake** | |
+
+
+<img src="images/2-4-1.png" width="100%">
+<img src="images/2-4-2.png" width="100%">
+<img src="images/2-4-3.png" width="100%">
 
 Click **OK**, then **Commit**.
 
@@ -435,17 +450,22 @@ curl -sv https://cloudflare.com/cdn-cgi/trace -o /dev/null 2>&1 | grep -E "issue
 *  issuer: O=Palo Alto Networks PQC Lab; CN=PANW PQC Lab Forward Trust CA
 ```
 
-🔥 **NGFW web UI**: go to **Monitor › Logs › Decryption**, enable the client- and server-side TLS columns, and open the `cloudflare.com` entry:
+🔥 **NGFW web UI**: go to **Monitor › Logs › Decryption**, enable the client Negotiated KEX Group columns, and open the `cloudflare.com` entry:
+<img src="images/2-4-4.png" width="100%">
 
 | Leg | TLS version | Key exchange |
 | :-- | :---------- | :----------- |
 | Client side (host → NGFW) | `TLSv1.3` | classical `X25519` |
 | Server side (NGFW → Cloudflare) | `TLSv1.3` | **`X25519MLKEM768`** |
 
+<img src="images/2-4-5.png" width="100%">
+
 ### ✅ Checkpoint: Module 2
 
 - [ ] Before the rule, Cloudflare reported `kex=X25519`; after the rule, `kex=X25519MLKEM768`
 - [ ] The decryption log shows classical on the client side and `X25519MLKEM768` on the server side
+
+
 
 > **What just happened?** The legacy host never changed: it still offered only classical groups. The firewall terminated its TLS session with a certificate signed by `ngfw-forward-trust`, opened a new session to Cloudflare offering `ML-KEM` first (*Post-Quantum preferred for Server-side session*), and bridged the two. The internet leg, the one exposed to harvest-now-decrypt-later collection, is now quantum-safe.
 
@@ -473,7 +493,9 @@ Browser (Chrome / Edge)  --TLS 1.3 / X25519MLKEM768-->  NGFW (inspect)  --TLS 1.
 
 ### Task 3.1: Baseline, the browser reaches the classical server directly
 
-🌐 **Browser**: open `https://<pqc-web-server-public-ip>` and accept the warning for the self-signed `pqc-test.lab.local` certificate. Then open **Developer Tools (F12) › Security** and select the origin.
+🌐 **Browser**: open `https://<pqc-web-server-public-ip>` and accept the warning for the self-signed `pqc-test.lab.local` certificate. Then open **Developer Tools (F12) › Security** 
+
+<img src="images/3-1-1.png" width="100%">
 
 **Expected result:** the page *Legacy Internal Application Server (Classical Crypto Only)* loads, and **Key exchange** shows a **classical** group (`X25519`). The backend cannot negotiate PQC.
 
@@ -492,15 +514,16 @@ cloudshell download keys/ngfw-inbound-cert.p12
 * **File Format:** `Encrypted Private Key and Certificate (PKCS12)`
 * **Passphrase / Confirm Passphrase:** `Pal0Alt0Lab!`
 * Click **OK**.
-
+<img src="images/3-1-2.png" width="100%">
 ### Task 3.3: Create the inbound PQC decryption profile
 
 🔥 **NGFW web UI**: go to **Objects › Decryption › Decryption Profile** and click **Add**.
 
-* **Name:** `Inbound-PQC-to-Classical-Profile`
+* **Name:** `Inbound-PQC-Profile`
 * **SSL Decryption › SSL Inbound Inspection** tab:
   * ☑ **Block sessions with unsupported versions**
   * ☑ **Block sessions with unsupported cipher suites**
+  <img src="images/3-3-1.png" width="100%">
 * **SSL Decryption › SSL Protocol Settings** tab:
   * **Min Version:** `TLSv1.2` · **Max Version:** `Max`
   * **Key Exchange Algorithms › Classical:** keep `ECDHE`, `RSA`, `DHE` enabled
@@ -508,6 +531,7 @@ cloudshell download keys/ngfw-inbound-cert.p12
   * **Preferred Session Settings:**
     * ☑ **Post-Quantum SSL preferred for Client-side session**: negotiate `ML-KEM` with external clients
     * ☐ **Post-Quantum SSL preferred for Server-side session**: leave **unchecked** (the backend is classical)
+    <img src="images/3-3-2.png" width="100%">
 * Click **OK**.
 
 ### Task 3.4: Create the inbound decryption rule
@@ -522,8 +546,13 @@ cloudshell download keys/ngfw-inbound-cert.p12
 | Service/URL Category | **Service** | `service-https` |
 | Options | **Action** / **Type** | `Decrypt` / `SSL Inbound Inspection` |
 | Options | **Certificate** | `Lab-Inbound-Nginx-Cert` |
-| Options | **Decryption Profile** | `Inbound-PQC-to-Classical-Profile` |
+| Options | **Decryption Profile** | `Inbound-PQC-Profile` |
 | Options › Log Settings | ☑ **Log Successful SSL Handshake** · ☑ **Log Unsuccessful SSL Handshake** | |
+
+
+<img src="images/3-3-3.png" width="100%">
+<img src="images/3-3-4.png" width="100%">
+<img src="images/3-3-5.png" width="100%">
 
 Click **OK**, then **Commit**. The security rule `data-allow` already permits the traffic.
 
@@ -538,23 +567,10 @@ Click **OK**, then **Commit**. The security rule `data-allow` already permits th
 
 🌐 **Browser**: reload `https://<pqc-web-server-public-ip>` in a new private window and check **Developer Tools › Security** again.
 
+<img src="images/3-5-1.png" width="100%">
+
 **Expected result:** **Protocol: TLS 1.3**, **Key exchange: X25519MLKEM768**.
 
-🖥️ **Cloud Shell**: test with `pqc-check` as an external client, using the binary in the cloned repository:
-
-```bash
-chmod +x hosts-scripts/pqc-check-v4-ips-linux-amd64
-./hosts-scripts/pqc-check-v4-ips-linux-amd64 https://<pqc-web-server-public-ip>
-```
-
-**Expected output:**
-
-```text
-Result             : CONNECTED
-TLS Version        : TLS 1.3
-Key Exchange Group : X25519MLKEM768 (0x11ec)
-PQC Active         : true
-```
 
 ### Task 3.6: Verify on the server side
 
