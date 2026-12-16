@@ -385,21 +385,27 @@ class Converter:
 # Page 1 is NOT generated: it is the hand-written lab-access page (FIRST_PAGE). The
 # generated pages are numbered from 2; every "Page N of TOTAL" uses these numbers.
 FIRST_PAGE = ("01-access-lab.html", "Access the lab environment")
+# Long modules are split at a task heading ("### " prefix = split at an <h3>, not at an
+# <h2>). Keep every page at or below the largest size the platform has accepted
+# (~34 KB, see MAX_PAGE_BYTES in check_html.py); split further rather than grow a page.
 PAGES = [
     ("02-overview.html", "Overview and setup", ["Overview", "Lab topology", "Before you begin"]),
-    ("03-module-1.html", "Module 1: Build the Lab Environment", ["Module 1:"]),
-    ("04-module-2.html", "Module 2: Outbound Quantum-Safe Cipher Translation", ["Module 2:"]),
-    ("05-module-3.html", "Module 3: Inbound Quantum-Safe Cipher Translation", ["Module 3:"]),
-    ("06-module-4.html", "Module 4: Detect and Block Experimental PQC Evasion", ["Module 4:"]),
-    # Module 5 has many tables and inline code, so it is split at a task heading
-    # ("### " prefix = split at an <h3>, not at an <h2>).
-    ("07-module-5-part1.html", "Module 5 (part 1): IPsec VPN interfaces, routing and crypto profiles",
+    ("03-module-1-part1.html", "Module 1 (part 1): Deploy and configure the lab", ["Module 1:"]),
+    ("04-module-1-part2.html", "Module 1 (part 2): Tour the lab", ["### Task 1.6:"]),
+    ("05-module-2.html", "Module 2: Outbound Quantum-Safe Cipher Translation", ["Module 2:"]),
+    ("06-module-3.html", "Module 3: Inbound Quantum-Safe Cipher Translation", ["Module 3:"]),
+    ("07-module-4-part1.html", "Module 4 (part 1): Experimental PQC evasion, baseline", ["Module 4:"]),
+    ("08-module-4-part2.html", "Module 4 (part 2): Detect and block experimental PQC",
+     ["### Task 4.2:"]),
+    ("09-module-5-part1.html", "Module 5 (part 1, optional): Quantum-safe IPsec VPN overview and CLI shortcut",
      ["Module 5:"]),
-    ("08-module-5-part2.html", "Module 5 (part 2): IPsec VPN gateways, commit and verification",
+    ("10-module-5-part2.html", "Module 5 (part 2): IPsec VPN interfaces, routing and crypto profiles",
+     ["### Task 5.1:"]),
+    ("11-module-5-part3.html", "Module 5 (part 3): IPsec VPN gateways, commit and verification",
      ["### Task 5.5:"]),
-    ("09-wrap-up-architecture.html", "Wrap-up, CLI reference and architecture",
+    ("12-wrap-up-architecture.html", "Wrap-up, CLI reference and architecture",
      ["Module 6:", "Appendix A:", "Appendix B:"]),
-    ("10-troubleshooting-cleanup.html", "Troubleshooting and clean up",
+    ("13-troubleshooting-cleanup.html", "Troubleshooting and clean up",
      ["Appendix C:", "Appendix D:"]),
 ]
 OFFSET = 2                      # page number of PAGES[0]

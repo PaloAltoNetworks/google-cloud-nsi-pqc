@@ -85,7 +85,7 @@ NSI uses a *producer/consumer* model. The **producer** project runs the VM-Serie
 ### Requirements
 
 * **Two Google Cloud projects:** a **producer** project for the firewall, and the **customer** (consumer) project, which is already prepared for you with `customer-vpc` and the two Debian hosts.
-* **[Cloud Shell](https://shell.cloud.google.com)**, which includes all the tools you need (`gcloud`, `terraform`, `curl`, …).
+* **[Cloud Shell](https://shell.cloud.google.com)**, which includes `gcloud`, `curl` and the other tools you need; you install Terraform in Task 1.1.
 * **A modern browser** (Chrome / Edge 131+, Firefox 132+, Safari on macOS 15+) for Use Case 2.
 * **PAN-OS version:** your lab firewall runs PAN-OS 12.2.3, which supports all four use cases (Use Cases 1–3 need 12.1.2 or later, Use Case 4 needs 12.2.3 or later).
 * **Permissions:** your lab account already has the permissions it needs in both projects.
@@ -110,19 +110,31 @@ UI paths are written as **Objects › Decryption › Decryption Profile**. Each 
 **Goal:** deploy the VM-Series and NSI, finish the firewall configuration, and get to know the pre-built lab.
 **Time:** ~30 minutes, mostly waiting for the firewall to boot.
 
-### Task 1.1: Open Cloud Shell and clone the repository
+### Task 1.1: Open Cloud Shell, install Terraform and clone the repository
 
-🖥️ **Cloud Shell**: open [Cloud Shell](https://shell.cloud.google.com), select the **customer** project, and clone the lab repository:
+**1. Select the customer project.** 🖥️ **Cloud Shell**: open [Cloud Shell](https://shell.cloud.google.com) and select the **customer** project:
 
 ```bash
 gcloud config set project <CUSTOMER_PROJECT_ID>
-git clone https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc.git
-cd google-cloud-nsi-pqc
 ```
 
-Confirm that the pre-built lab environment exists:
+**2. Install Terraform.** 🖥️ **Cloud Shell**: add the HashiCorp package repository and install Terraform:
 
 ```bash
+wget -O - https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
+sudo apt update && sudo apt install terraform
+bash
+```
+
+> [!NOTE]
+> The last command, `bash`, opens a new shell so that `terraform` is found. Check the installation with `terraform version` (expected: `Terraform v1.x.x`).
+
+**3. Clone the lab repository** and confirm that the pre-built lab environment exists:
+
+```bash
+git clone https://github.com/PaloAltoNetworks/google-cloud-nsi-pqc.git
+cd google-cloud-nsi-pqc
 gcloud compute instances list --filter="name~^pqc-" --format="table(name,status,networkInterfaces[0].networkIP)"
 ```
 
@@ -1277,6 +1289,7 @@ When you are finished, clean up the environment: [Appendix D](#appendix-d-clean-
 
 | Symptom | Fix |
 | :------ | :-- |
+| `deploy.sh`: *terraform not found* | Run the Terraform install commands from Task 1.1, then `bash` (or open a new Cloud Shell tab) and check with `terraform version`. |
 | `deploy.sh`: *Customer VPC 'customer-vpc' not found* | The wrong project is selected: `gcloud config set project <CUSTOMER_PROJECT_ID>`, then run `./deploy.sh` again. |
 | `deploy.sh`: permission denied | Your lab account is missing a permission. Ask your lab instructor. |
 | `01-verify-lab.sh`: health checks not `HEALTHY` | The firewall is still booting; run `./01-verify-lab.sh --wait`. If it stays unhealthy after 25 minutes, ask your lab instructor. |

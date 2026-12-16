@@ -15,7 +15,8 @@ import re
 import sys
 from html.parser import HTMLParser
 
-MAX_PAGE_BYTES = int(os.environ.get("MAX_PAGE_BYTES", "60000"))
+# Largest page the lab platform has accepted so far: 33,616 bytes (Module 5 part 1, Dec 2026).
+MAX_PAGE_BYTES = int(os.environ.get("MAX_PAGE_BYTES", "34000"))
 
 VOID = {"br", "hr", "img", "meta", "input"}
 

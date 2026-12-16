@@ -11,7 +11,7 @@
     "enforcement order is BEFORE_CLASSIC_FIREWALL, so the NSI intercept rules are evaluated",
     "before the classic VPC firewall rules below.",
     "Required input: project_id. Optional: region, zone and the other variables below.",
-    "KEEP IN SYNC with ../hcl/main.tf (same configuration in HCL syntax)."
+    "KEEP IN SYNC with ../tf/ (same configuration as standard .tf files)."
   ],
   "terraform": {
     "required_version": "> 1.5, < 2.0",

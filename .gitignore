@@ -10,6 +10,8 @@ terraform.tfstate.*
 *.tfplan
 terraform.tfvars
 *.tfvars
+# Lab-platform placeholders only (no secrets): committed on purpose
+!lab-setup/tf/terraform.tfvars
 *.pub
 # Firewall admin password, SSH key, exported certificates (deploy.sh / 03-trust-ca.sh)
 keys/
