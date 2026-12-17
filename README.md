@@ -1,8 +1,11 @@
 # Palo Alto Networks Post-Quantum Cryptography (PQC) Lab on Google Cloud NSI
 
+[![Palo Alto Networks + Google Cloud Tutorials](https://img.shields.io/badge/Palo_Alto_Networks-More_Google_Cloud_Tutorials_%E2%86%92-4285F4?style=for-the-badge&logo=paloaltonetworks&logoColor=white&labelColor=FA582D)](https://paloaltonetworks.github.io/google-cloud-tutorials)
+
 In this hands-on lab you deploy Palo Alto Networks VM-Series firewalls into Google Cloud with the *in-line* (packet intercept) model of [Network Security Integration](https://cloud.google.com/network-security-integration/docs/nsi-overview) (NSI). You then use **PAN-OS 12.1.2+** to secure a customer VPC against quantum-era threats without changing any application or endpoint.
 
 <br>
+
 
 ## Overview
 
