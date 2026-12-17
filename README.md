@@ -118,17 +118,18 @@ UI paths are written as **Objects › Decryption › Decryption Profile**. Each 
 gcloud config set project <CUSTOMER_PROJECT_ID>
 ```
 
-**2. Install Terraform.** 🖥️ **Cloud Shell**: add the HashiCorp package repository and install Terraform:
+**2. Install Terraform.** 🖥️ **Cloud Shell**: download Terraform into your home directory:
 
 ```bash
-wget -O - https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
-sudo apt update && sudo apt install terraform
-bash
+cd ~ && mkdir -p bin && cd bin
+wget https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip
+unzip -o terraform_1.17.3_linux_amd64.zip
+export PATH="$PWD:$PATH"
+cd ~ && terraform version
 ```
 
 > [!NOTE]
-> The last command, `bash`, opens a new shell so that `terraform` is found. Check the installation with `terraform version` (expected: `Terraform v1.x.x`).
+> Expected: `Terraform v1.17.3`. Terraform stays in the `bin` folder of your home directory; new Cloud Shell tabs find it automatically.
 
 **3. Clone the lab repository** and confirm that the pre-built lab environment exists:
 
@@ -603,16 +604,16 @@ Click **OK**, then **Commit**. The security rule `data-allow` already permits th
 🐧 **pqc-web-server**: the backend log shows what nginx actually negotiated:
 
 ```bash
-sudo grep -v 'tls=-' /var/log/nginx/tls_debug.log | tail -n 5
+sudo tls-log
 ```
 
 > [!NOTE]
-> The web server has a public IP, so internet scanners also show up in this log, usually as lines with `tls=-` (plain HTTP or malformed requests on port 80). `grep -v 'tls=-'` keeps only HTTPS requests. If it prints nothing, your browser hasn't reached nginx over HTTPS yet; check Task 3.5.
+> The web server has a public IP, so internet scanners also show up in this log, usually as lines with `tls=-` (plain HTTP or malformed requests on port 80). `tls-log` skips those lines and shows the last 5 HTTPS requests (`sudo tls-log 20` shows 20). If it prints nothing, your browser hasn't reached nginx over HTTPS yet; check Task 3.5.
 
 **Expected output** (the curve is classical):
 
 ```text
-<client-ip> - [..] "GET / HTTP/1.1" 200 tls=TLSv1.3 cipher=TLS_AES_256_GCM_SHA384 curve=X25519
+<client-ip> ... 200 tls=TLSv1.3 cipher=TLS_AES_256_GCM_SHA384 curve=X25519
 ```
 
 🔥 **NGFW web UI**: in **Monitor › Logs › Decryption**, the `Inbound-PQC-Inspection` entries show **client side `X25519MLKEM768`** translated to **server side classical ECDHE**.
@@ -1289,13 +1290,14 @@ When you are finished, clean up the environment: [Appendix D](#appendix-d-clean-
 
 | Symptom | Fix |
 | :------ | :-- |
-| `deploy.sh`: *terraform not found* | Run the Terraform install commands from Task 1.1, then `bash` (or open a new Cloud Shell tab) and check with `terraform version`. |
+| `deploy.sh`: *terraform not found* | Run the Terraform install commands from Task 1.1, or `cd ~ && cd bin && export PATH="$PWD:$PATH"`, and check with `terraform version`. |
 | `deploy.sh`: *Customer VPC 'customer-vpc' not found* | The wrong project is selected: `gcloud config set project <CUSTOMER_PROJECT_ID>`, then run `./deploy.sh` again. |
 | `deploy.sh`: permission denied | Your lab account is missing a permission. Ask your lab instructor. |
 | `01-verify-lab.sh`: health checks not `HEALTHY` | The firewall is still booting; run `./01-verify-lab.sh --wait`. If it stays unhealthy after 25 minutes, ask your lab instructor. |
 | `02-configure-ngfw.sh`: content check fails | The firewall could not reach the update server yet. Wait a few minutes and run the script again. |
 | `pqc-check: command not found` | On the host, run `sudo get-pqc-check`. |
 | nginx not running on `pqc-web-server` | On the host, run `sudo google_metadata_script_runner startup` and wait a minute. |
+| `tls-log: command not found` on `pqc-web-server` | The host started before this helper existed. Run `sudo google_metadata_script_runner startup` on the web server (or restart it) and try again. |
 | `curl`: *certificate verify failed* after enabling decryption | Run `./03-trust-ca.sh` again, and check that the decryption rule uses Forward Trust `ngfw-forward-trust`. |
 | `Cloud Logging Client Error … certificate signed by unknown authority` in a host's system log | Expected after Module 2: the firewall decrypts the host's traffic to Google APIs, and this Google agent doesn't use the system trust store. It doesn't affect the lab. In production, exclude `*.googleapis.com` from decryption with a **No Decrypt** rule. |
 | Module 2: still `kex=X25519` | Check that the rule matched (**Monitor › Logs › Decryption**), that the profile has **PQC-Standard** and **PQ preferred for server side**, and that you committed. |

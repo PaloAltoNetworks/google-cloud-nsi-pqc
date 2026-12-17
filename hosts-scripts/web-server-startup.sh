@@ -139,4 +139,15 @@ install_pqc_check() {
 }
 install_pqc_check
 
+# --- 5. tls-log helper (Use Case 2, Task 3.6) -----------------------------------
+# The lab guide shows commands without file paths (the lab platform's editor breaks
+# path words into separate lines), so students run: sudo tls-log [N]
+cat >/usr/local/bin/tls-log <<'EOF'
+#!/bin/bash
+# tls-log [N] - last N HTTPS requests logged by nginx (default 5).
+# Skips plain-HTTP / malformed requests from internet scanners (tls=-).
+grep -v 'tls=-' /var/log/nginx/tls_debug.log | tail -n "${1:-5}"
+EOF
+chmod 755 /usr/local/bin/tls-log
+
 echo "[$(date -u '+%FT%TZ')] pqc-web-server bootstrap completed"
